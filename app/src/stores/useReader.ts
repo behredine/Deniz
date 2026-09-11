@@ -1,0 +1,145 @@
+// Reader state: current document, page, sections, visits, session.
+
+import { create } from 'zustand'
+import type { Document, DocumentPage, DocumentSection } from '../types'
+import { queryAll } from '../lib/db'
+
+interface ReaderState {
+  document: Document | null
+  pages: DocumentPage[]
+  sections: DocumentSection[]
+  currentPage: number
+  currentSectionId: string | null
+  distractionFree: boolean
+  outlineOpen: boolean
+  panelOpen: boolean
+  sessionId: string | null
+  pageEnteredAt: number
+  lastPageStay: number
+  openDocument: (doc: Document) => Promise<void>
+  closeDocument: () => void
+  setPage: (page: number) => void
+  gotoSection: (sectionId: string) => void
+  setDistraction: (b: boolean) => void
+  setOutline: (b: boolean) => void
+  setPanel: (b: boolean) => void
+  recordVisit: () => Promise<void>
+}
+
+export const useReader = create<ReaderState>((set, get) => ({
+  document: null,
+  pages: [],
+  sections: [],
+  currentPage: 1,
+  currentSectionId: null,
+  distractionFree: false,
+  outlineOpen: true,
+  panelOpen: true,
+  sessionId: null,
+  pageEnteredAt: Date.now(),
+  lastPageStay: 0,
+
+  openDocument: async (doc) => {
+    const [pages, sections] = await Promise.all([
+      queryAll<DocumentPage>(
+        'SELECT * FROM document_pages WHERE document_id = ?1 ORDER BY page_number',
+        [doc.id],
+      ),
+      queryAll<DocumentSection>(
+        'SELECT * FROM document_sections WHERE document_id = ?1 ORDER BY order_index',
+        [doc.id],
+      ),
+    ])
+    void get().recordVisit()
+    const sessionId = crypto.randomUUID()
+    const { exec, timestamp } = await import('../lib/db')
+    await exec(
+      `INSERT INTO study_sessions (id, document_id, started_at, duration_s) VALUES (?,?,?,0)`,
+      [sessionId, doc.id, timestamp()],
+    )
+    const startPage = Math.min(doc.last_page || 1, Math.max(1, pages.length))
+    const currentSectionId = findSectionForPage(sections, startPage)
+    set({
+      document: doc,
+      pages,
+      sections,
+      currentPage: startPage,
+      sessionId,
+      currentSectionId,
+      pageEnteredAt: Date.now(),
+      lastPageStay: 0,
+    })
+  },
+
+  closeDocument: () => {
+    void get().recordVisit()
+    set({ document: null, pages: [], sections: [], sessionId: null })
+  },
+
+  setPage: (page) => {
+    const { pages, sections, pageEnteredAt } = get()
+    if (!pages.length) return
+    const clamped = Math.min(pages.length, Math.max(1, page))
+    const stay = Date.now() - pageEnteredAt
+    set({ lastPageStay: stay, currentPage: clamped, pageEnteredAt: Date.now() })
+    const currentSectionId = findSectionForPage(sections, clamped)
+    set({ currentSectionId })
+    void get().recordVisit()
+    const doc = get().document
+    if (doc) {
+      const { exec, timestamp } = await_import()
+      void exec('UPDATE documents SET last_page = ?1, last_opened_at = ?2, updated_at = ?2 WHERE id = ?3', [
+        clamped,
+        timestamp(),
+        doc.id,
+      ]).then(() => {
+        set((s) => ({ document: s.document ? { ...s.document, last_page: clamped } : s.document }))
+      })
+    }
+  },
+
+  gotoSection: (sectionId) => {
+    const s = get().sections.find((x) => x.id === sectionId)
+    if (s?.start_page) get().setPage(s.start_page)
+  },
+
+  setDistraction: (b) => set({ distractionFree: b }),
+  setOutline: (b) => set({ outlineOpen: b }),
+  setPanel: (b) => set({ panelOpen: b }),
+
+  recordVisit: async () => {
+    const { document, sessionId, pageEnteredAt, lastPageStay, currentPage } = get()
+    if (!document) return
+    if (lastPageStay === 0 && Date.now() - pageEnteredAt < 800) return
+    const stay = lastPageStay || Date.now() - pageEnteredAt
+    const { exec, timestamp } = await import('../lib/db')
+    await exec(
+      'INSERT INTO page_visits (id, document_id, page_number, session_id, entered_at, duration_ms, scroll_activity, check_done) VALUES (?,?,?,?,?,?,?,0)',
+      [crypto.randomUUID(), document.id, currentPage || document.last_page, sessionId, timestamp(), stay, null],
+    ).catch(() => {})
+    if (sessionId) {
+      await exec('UPDATE study_sessions SET duration_s = duration_s + ?1 WHERE id = ?2', [
+        Math.floor(stay / 1000),
+        sessionId,
+      ]).catch(() => {})
+    }
+    set({ pageEnteredAt: Date.now(), lastPageStay: 0 })
+  },
+}))
+
+function findSectionForPage(sections: DocumentSection[], page: number): string | null {
+  let found: string | null = null
+  for (const s of sections) {
+    if (s.start_page !== undefined && s.start_page <= page) found = s.id
+  }
+  return found
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function await_import(): { exec: (sql: string, params: unknown[]) => Promise<unknown>; timestamp: () => string } {
+  return {
+    exec: (sql, params) =>
+      import('../lib/db').then((m) => m.exec(sql, params as [])),
+    timestamp: () => new Date().toISOString(),
+  }
+}

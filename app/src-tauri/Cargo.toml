@@ -1,0 +1,52 @@
+[package]
+name = "deniz"
+version = "0.1.0"
+description = "Deniz — AI Learning Workspace"
+edition = "2021"
+
+[lib]
+name = "deniz_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-fs = "2"
+tauri-plugin-store = "2"
+tauri-plugin-http = "2"
+tauri-plugin-os = "2"
+tauri-plugin-shell = "2"
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+rusqlite = { version = "0.32", features = ["bundled"] }
+
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", features = ["json", "stream", "gzip"], default-features = false }
+
+regex = "1"
+chrono = { version = "0.4", features = ["serde"] }
+
+base64 = "0.22"
+sha2 = "0.10"
+
+uuid = { version = "1", features = ["v4", "serde"] }
+async-trait = "0.1"
+futures = "0.3"
+
+anyhow = "1"
+thiserror = "1"
+once_cell = "1"
+
+# Document parsing
+lopdf = "0.34"
+zip = "2" # EPUB / DOCX / PPTX container
+quick-xml = "0.36" # EPUB XHTML / OPF
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]

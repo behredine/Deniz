@@ -1,0 +1,118 @@
+@import 'tailwindcss';
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  font-family: ui-sans-serif, system-ui, 'Segoe UI', Roboto, -apple-system, sans-serif;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+body {
+  background: #f8fafc;
+  color: #0f172a;
+  font-size: 14px;
+}
+
+.dark body {
+  background: #0f172a;
+  color: #e2e8f0;
+}
+
+/* ── scrollbars ─────────────────────────────────────────────── */
+::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.35);
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.6);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* ── reader typography ──────────────────────────────────────── */
+.reader-prose {
+  font-size: var(--reader-font-size, 17px);
+  letter-spacing: 0.01em;
+  word-spacing: 0.03em;
+  hyphens: auto;
+}
+
+/* ── pdf.js text layer ──────────────────────────────────────── */
+.pdf-text-layer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  color: transparent;
+  opacity: 1;
+  line-height: 1;
+  transform-origin: 0 0;
+  user-select: text;
+}
+
+.pdf-text-layer span {
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+  color: transparent;
+}
+
+.pdf-text-layer ::selection {
+  background: rgba(99, 102, 241, 0.3);
+  color: transparent;
+}
+
+/* ── reduce motion ──────────────────────────────────────────── */
+.reduce-motion *,
+.reduce-motion *::before,
+.reduce-motion *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+}
+
+/* ── print: only notebook content renders (basic PDF export) ── */
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  main,
+  main * {
+    visibility: visible;
+  }
+  main {
+    position: absolute;
+    inset: 0;
+    overflow: visible !important;
+  }
+  .app-shell > aside,
+  audio-player,
+  .audio-mini,
+  [class*='AudioMiniPlayer'] {
+    display: none !important;
+  }
+}

@@ -1,0 +1,57 @@
+pub mod db;
+pub mod helpers;
+
+use db::Db;
+
+use tauri::{Manager, State};
+
+pub struct AppState {
+    pub db: Db,
+}
+
+#[tauri::command]
+fn ping() -> String {
+    "pong".to_string()
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_fs::init())
+        .plugin(tauri_plugin_store::Builder::default().build())
+        .plugin(tauri_plugin_http::init())
+        .plugin(tauri_plugin_os::init())
+        .plugin(tauri_plugin_shell::init())
+        .setup(|app| {
+            let app_dir = app
+                .path()
+                .app_data_dir()
+                .unwrap_or_else(|_| std::path::PathBuf::from("."));
+            let db = Db::open(&app_dir)?;
+            app.manage(AppState { db });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            ping,
+            db::commands::documents::import_document,
+            db::commands::documents::list_documents,
+            db::commands::documents::get_document,
+            db::commands::documents::delete_document,
+            db::commands::documents::get_pages,
+            db::commands::documents::get_sections,
+            db::commands::documents::get_chunks,
+            db::commands::documents::save_page_visit,
+            db::commands::settings::get_setting,
+            db::commands::settings::set_setting,
+            db::commands::settings::get_settings,
+            db::commands::study::get_study_sessions,
+            db::commands::study::get_progress,
+            db::commands::study::get_weak_concepts,
+            db::commands::study::record_learning_evidence,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}
+
+// Re-export shared helper types for command modules.
+pub use helpers::*;
