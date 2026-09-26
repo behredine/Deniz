@@ -21,11 +21,9 @@ const QUICK_ACTIONS = [
 ]
 
 export function TutorPanel({ onClose }: { onClose: () => void }) {
-  const { document, currentSectionId, pageNumber } = useReader((s) => ({
-    document: s.document,
-    currentSectionId: s.currentSectionId,
-    pageNumber: s.currentPage,
-  }))
+  const document = useReader((s) => s.document)
+  const currentSectionId = useReader((s) => s.currentSectionId)
+  const pageNumber = useReader((s) => s.currentPage)
   const { activeProvider, messages, activeConversationId, addMessage, openConversation, thinking, setThinking } =
     useTutorState()
   const settings = useApp((s) => s.settings)
@@ -122,11 +120,11 @@ export function TutorPanel({ onClose }: { onClose: () => void }) {
     <div className="flex h-full w-full flex-col border-l border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
       <div className="flex items-center justify-between border-b border-slate-200 px-4 py-2.5 dark:border-slate-800">
         <div className="flex items-center gap-2">
-          <div className="flex h-6 w-6 items-center justify-center rounded-md bg-gradient-to-br from-indigo-500 to-violet-600">
-            <Sparkles size={12} className="text-white" />
+          <div className="flex h-6 w-6 items-center justify-center rounded-md bg-gradient-to-br from-cyan-500 to-sky-600 text-white shadow-sm shadow-sky-500/25">
+            <Sparkles size={12} />
           </div>
           <div>
-            <div className="text-[13px] font-semibold">AI Tutor</div>
+            <div className="text-[13px] font-semibold">Deniz AI Tutor</div>
             <div className="text-[10px] text-slate-400">{hasProvider ? activeProvider.name : 'Not configured'}</div>
           </div>
         </div>
@@ -137,7 +135,7 @@ export function TutorPanel({ onClose }: { onClose: () => void }) {
 
       <div className="flex items-center justify-between border-b border-slate-100 px-4 py-1.5 dark:border-slate-800">
         <span className="text-[10px] font-medium uppercase tracking-wider text-slate-400">Context</span>
-        <button onClick={() => setShowContext(!showContext)} className="flex items-center gap-1 text-[10px] text-indigo-500">
+        <button onClick={() => setShowContext(!showContext)} className="flex items-center gap-1 text-[10px] text-sky-600 dark:text-sky-400 font-medium">
           {describeContextCount(contextText)} used
           <ChevronDown size={10} className={clsx('transition-transform', showContext && 'rotate-180')} />
         </button>
@@ -146,7 +144,7 @@ export function TutorPanel({ onClose }: { onClose: () => void }) {
         <div className="max-h-28 overflow-y-auto border-b border-slate-100 px-4 py-2 text-[11px] text-slate-400 dark:border-slate-800">
           {contextText || 'Selecting context as you ask…'}
           {selectedText && (
-            <div className="mt-1 rounded-md bg-indigo-500/5 p-2 text-indigo-500">
+            <div className="mt-1 rounded-md bg-sky-500/10 p-2 text-sky-700 dark:text-sky-300 border border-sky-200/50 dark:border-sky-500/30">
               <div className="font-medium">Selected text</div>
               <p className="line-clamp-3">{selectedText}</p>
             </div>
@@ -167,7 +165,7 @@ export function TutorPanel({ onClose }: { onClose: () => void }) {
                   key={q}
                   onClick={() => ask(q)}
                   disabled={!hasProvider}
-                  className="rounded-full border border-slate-200 px-2.5 py-1 text-[11px] text-slate-600 transition-colors hover:border-indigo-300 hover:text-indigo-600 disabled:opacity-40 dark:border-slate-700 dark:text-slate-300 dark:hover:border-indigo-500/50"
+                  className="rounded-full border border-slate-200 px-2.5 py-1 text-[11px] text-slate-600 transition-colors hover:border-sky-300 hover:text-sky-600 disabled:opacity-40 dark:border-slate-700 dark:text-slate-300 dark:hover:border-sky-500/50 dark:hover:text-sky-300"
                 >
                   {q}
                 </button>
@@ -180,9 +178,9 @@ export function TutorPanel({ onClose }: { onClose: () => void }) {
           <div
             key={m.id}
             className={clsx(
-              'max-w-[92%] rounded-xl px-3 py-2 text-[13px] leading-relaxed',
+              'max-w-[92%] rounded-xl px-3 py-2 text-[13px] leading-relaxed shadow-sm',
               m.role === 'user'
-                ? 'ml-auto bg-indigo-500 text-white'
+                ? 'ml-auto bg-gradient-to-r from-sky-600 to-teal-600 text-white shadow-sky-500/15'
                 : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200',
             )}
           >
@@ -195,7 +193,7 @@ export function TutorPanel({ onClose }: { onClose: () => void }) {
 
         {thinking && (
           <div className="flex items-center gap-2 text-[12px] text-slate-400">
-            <Loader2 size={13} className="animate-spin" /> Reading the relevant context…
+            <Loader2 size={13} className="animate-spin text-sky-500" /> Reading the relevant context…
           </div>
         )}
         {error && <div className="text-[12px] text-rose-500">{error}</div>}
@@ -215,7 +213,7 @@ export function TutorPanel({ onClose }: { onClose: () => void }) {
             }}
             rows={1}
             placeholder={hasProvider ? 'Ask about this page…' : 'Configure an AI provider first'}
-            className="max-h-28 min-h-[36px] flex-1 resize-none rounded-lg border border-slate-300 bg-white px-3 py-2 text-[13px] focus:outline-none focus:ring-2 focus:ring-indigo-500/40 dark:border-slate-600 dark:bg-slate-800"
+            className="max-h-28 min-h-[36px] flex-1 resize-none rounded-lg border border-slate-300 bg-white px-3 py-2 text-[13px] focus:outline-none focus:ring-2 focus:ring-sky-500/40 focus:border-sky-400 dark:border-slate-600 dark:bg-slate-800"
           />
           <Button size="icon" onClick={() => ask(input)} disabled={!input.trim() || !hasProvider} aria-label="Send">
             {thinking ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}

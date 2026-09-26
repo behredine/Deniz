@@ -3,17 +3,17 @@ pub mod settings;
 pub mod study;
 
 use std::path::PathBuf;
-use std::sync::Mutex;
 use tauri::State;
 
-use crate::db::Db;
 use crate::helpers;
 
+#[derive(serde::Deserialize)]
 pub struct ImportRequest {
     pub path: String,
     pub copy_into_library: Option<bool>,
 }
 
+#[derive(serde::Serialize)]
 pub struct DocumentRecord {
     pub id: String,
     pub title: String,
@@ -32,8 +32,4 @@ pub struct DocumentRecord {
     pub completion: f64,
     pub chapters_done: i64,
     pub metadata_json: Option<String>,
-}
-
-fn db(state: &State<crate::AppState>) -> &Mutex<rusqlite::Connection> {
-    &state.db.conn
 }

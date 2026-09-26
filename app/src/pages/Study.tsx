@@ -1,5 +1,7 @@
 // Study page (spec §11, §31): the document reader with outline,
 // selectable content, AI tutor side panel, and comprehension checks.
+// Outline + tutor panel are overlay drawers so the reading area keeps
+// full width; they auto-collapse on small windows and expand on wide ones.
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useApp } from '../stores/useApp'
@@ -18,22 +20,53 @@ import { TutorPanel } from '../components/ai/TutorPanel'
 import { getDocumentFile } from '../lib/readerFile'
 import {
   BookOpen, Brain, ChevronLeft, ChevronRight, FileText, ListChecks,
-  Maximize2, Minimize2, PanelRight,
+  Maximize2, Minimize2, PanelRight, X,
 } from 'lucide-react'
 import { clsx } from 'clsx'
 import { formatDuration } from '../lib/platform'
+
+type VwBucket = 'compact' | 'medium' | 'wide'
+
+// Stable per-document blob URL cache so PdfView doesn't remount on re-renders.
+const fileUrlCache = new Map<string, string>()
+
+function bucketFor(width: number): VwBucket {
+  if (width >= 1600) return 'wide'
+  if (width >= 1180) return 'medium'
+  return 'compact'
+}
 
 export function StudyPage({ documentId }: { documentId: string }) {
   const app = useApp()
   const reader = useReader()
   const ai = useAI()
-  const { document, pages, sections, currentPage, setPage, setDistraction, distractionFree } = reader
+  const { document, pages, currentPage, setPage, setDistraction, distractionFree } = reader
 
   const [fileUrl, setFileUrl] = useState<string | null>(null)
   const [selText, setSelText] = useState<string | null>(null)
   const [comprehension, setComprehension] = useState<Quiz | null>(null)
   const [checkSnoozed, setCheckSnoozed] = useState(false)
   const stayTimer = useRef<number | null>(null)
+
+  // Responsive drawer behavior: compressed by default, expands on big windows.
+  const [vw, setVw] = useState(() => (typeof window !== 'undefined' ? window.innerWidth : 1440))
+  const bucket = bucketFor(vw)
+  const bucketRef = useRef<VwBucket | null>(null)
+  const [isPdf, setIsPdf] = useState(false)
+
+  useEffect(() => {
+    const onResize = () => setVw(window.innerWidth)
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
+
+  useEffect(() => {
+    if (bucketRef.current === bucket) return
+    bucketRef.current = bucket
+    // Apply readable defaults; the toolbar buttons override these any time.
+    useReader.getState().setOutline(bucket !== 'compact')
+    useReader.getState().setPanel(bucket === 'wide')
+  }, [bucket])
 
   useEffect(() => {
     if (!documentId) return
@@ -44,7 +77,7 @@ export function StudyPage({ documentId }: { documentId: string }) {
           'SELECT * FROM documents WHERE id = ?1',
           [documentId],
         )
-        if (doc) await reader.openDocument(doc)
+        if (doc) await useReader.getState().openDocument(doc)
       } catch (e) {
         console.error('Failed to open document', e)
       }
@@ -54,17 +87,27 @@ export function StudyPage({ documentId }: { documentId: string }) {
     }
   }, [documentId])
 
-  // Load the file blob for PDF rendering.
+  // Load the file blob for PDF rendering. The blob URL is cached per document
+  // id so it stays stable across document re-renders (a changing URL would
+  // remount PdfView and re-parse the whole PDF on every page turn).
   useEffect(() => {
     if (!document) return
+    setIsPdf(document.format === 'pdf')
+    const cached = fileUrlCache.get(document.id)
+    if (cached) {
+      setFileUrl(cached)
+      return
+    }
     void (async () => {
       try {
         const url = await getDocumentFile(document)
+        if (url) fileUrlCache.set(document.id, url)
         setFileUrl(url)
       } catch {
         setFileUrl(null)
       }
     })()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [document])
 
   // Comprehension-check timer driven by meaningful page engagement.
@@ -123,23 +166,35 @@ export function StudyPage({ documentId }: { documentId: string }) {
     }
   }, [document, ai.activeProvider, comprehension, currentPage, selText])
 
-  const handleSelect = (text: string) => {
+  const handleSelect = useCallback((text: string) => {
     setSelText(text)
     reader.setPanel(true)
-  }
+  }, [reader])
 
   const handleAskFromSelection = (text: string) => {
-    const tp = document
-    if (!tp || !ai.activeProvider) return
+    if (!document || !ai.activeProvider) return
     setSelText(text)
   }
+
+  const fmt = document?.format ?? 'txt'
+  const compact = bucket === 'compact'
 
   if (!document) return <div className="flex flex-1 items-center justify-center text-sm text-slate-400">Opening document…</div>
 
-  const fmt = document.format
-  const isPdf = fmt === 'pdf'
-
   if (distractionFree) {
+    const readerEl = (
+      <ReaderView
+        isPdf={isPdf}
+        fileUrl={fileUrl}
+        docFormat={fmt}
+        pageNumber={currentPage}
+        totalPages={pages.length}
+        pageText={pages[currentPage - 1]?.text ?? ''}
+        onSelect={handleSelect}
+        onAsk={(t) => handleAskFromSelection(t)}
+        onNavigate={(p) => setPage(p)}
+      />
+    )
     return (
       <div className="flex h-full w-full flex-col items-center bg-slate-50 dark:bg-slate-900">
         <div className="flex w-full items-center justify-between px-6 py-3 text-[12px] text-slate-400">
@@ -152,53 +207,53 @@ export function StudyPage({ documentId }: { documentId: string }) {
             </Button>
           </div>
         </div>
-        <div className="flex max-w-[65ch] flex-1 flex-col items-center gap-6 overflow-y-auto px-8 py-4">
-          <ReaderView
-            isPdf={isPdf}
-            fileUrl={fileUrl}
-            docFormat={fmt}
-            pageNumber={currentPage}
-            pageText={pages[currentPage - 1]?.text ?? ''}
-            onSelect={handleSelect}
-            onAsk={(t) => handleAskFromSelection(t)}
-          />
-        </div>
-        <div className="flex items-center gap-2 pb-5 text-[11px] text-slate-400">
-          <Button variant="ghost" size="icon" onClick={() => setPage(currentPage - 1)} aria-label="Previous page">
-            <ChevronLeft size={15} />
-          </Button>
-          <span>
-            {currentPage} / {pages.length}
-          </span>
-          <Button variant="ghost" size="icon" onClick={() => setPage(currentPage + 1)} aria-label="Next page">
-            <ChevronRight size={15} />
-          </Button>
-          <Button variant="ghost" size="icon" onClick={() => app.setRoute({ name: 'map', documentId: document.id })}>
-            <Brain size={14} />
-          </Button>
-        </div>
+        {isPdf && fileUrl ? (
+          <div className="flex min-h-0 w-full flex-1 flex-col">{readerEl}</div>
+        ) : (
+          <>
+            <div className="flex max-w-[68ch] flex-1 flex-col items-center gap-6 overflow-y-auto px-8 py-4">
+              {readerEl}
+            </div>
+            <div className="flex items-center gap-2 pb-5 text-[11px] text-slate-400">
+              <Button variant="ghost" size="icon" onClick={() => setPage(currentPage - 1)} aria-label="Previous page">
+                <ChevronLeft size={15} />
+              </Button>
+              <span>
+                {currentPage} / {pages.length}
+              </span>
+              <Button variant="ghost" size="icon" onClick={() => setPage(currentPage + 1)} aria-label="Next page">
+                <ChevronRight size={15} />
+              </Button>
+              <Button variant="ghost" size="icon" onClick={() => app.setRoute({ name: 'map', documentId: document.id })}>
+                <Brain size={14} />
+              </Button>
+            </div>
+          </>
+        )}
       </div>
     )
   }
 
   return (
-    <div className="flex h-full w-full flex-col">
-      {/* Toolbar */}
-      <div className="flex h-11 shrink-0 items-center gap-2 border-b border-slate-200 bg-white px-3 dark:border-slate-800 dark:bg-slate-900">
+    <div className="flex h-full w-full flex-col bg-slate-100 dark:bg-slate-950">
+      {/* Compressed toolbar */}
+      <div className="flex h-10 shrink-0 items-center gap-1.5 border-b border-slate-200 bg-white px-2.5 dark:border-slate-800 dark:bg-slate-900">
         <Button
           variant="ghost"
           size="icon"
           onClick={() => reader.setOutline(!reader.outlineOpen)}
           title="Toggle outline"
-          className={clsx(!reader.outlineOpen && 'text-slate-300')}
+          className={clsx(reader.outlineOpen && 'text-sky-600 dark:text-sky-400')}
         >
-          <ListChecks size={15} />
+          <ListChecks size={14} />
         </Button>
 
-        <div className="flex min-w-0 items-center gap-2">
-          <BookOpen size={13} className="shrink-0 text-slate-400" />
+        <div className="flex min-w-0 items-center gap-2 px-1">
+          <BookOpen size={12} className="shrink-0 text-slate-400" />
           <span className="truncate text-[13px] font-medium">{document.title}</span>
-          <span className="text-[11px] text-slate-400">· {sections.find((s) => s.id === reader.currentSectionId)?.title ?? ''}</span>
+          <span className="hidden truncate text-[11px] text-slate-400 sm:inline">
+            · {reader.sections.find((s) => s.id === reader.currentSectionId)?.title ?? ''}
+          </span>
         </div>
 
         <div className="ml-auto flex items-center gap-1">
@@ -208,13 +263,13 @@ export function StudyPage({ documentId }: { documentId: string }) {
             onClick={() => setDistraction(!distractionFree)}
             title="Focus mode"
           >
-            {distractionFree ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+            {distractionFree ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
           </Button>
           <Button variant="ghost" size="icon" onClick={() => app.setRoute({ name: 'quizzes', documentId: document.id })} title="Quick quiz">
-            <ListChecks size={15} />
+            <ListChecks size={14} />
           </Button>
           <Button variant="ghost" size="icon" onClick={() => app.setRoute({ name: 'map', documentId: document.id })} title="Knowledge map (Ctrl+Shift+M)">
-            <Brain size={15} />
+            <Brain size={14} />
           </Button>
           <Button
             variant={reader.panelOpen ? 'primary' : 'ghost'}
@@ -222,82 +277,137 @@ export function StudyPage({ documentId }: { documentId: string }) {
             onClick={() => reader.setPanel(!reader.panelOpen)}
             title="AI tutor (Ctrl+K)"
           >
-            <PanelRight size={15} />
+            <PanelRight size={14} />
           </Button>
         </div>
       </div>
 
-      {/* Three-column body */}
-      <div className="flex min-h-0 flex-1">
-        {reader.outlineOpen && (
-          <aside className="w-60 shrink-0 overflow-y-auto border-r border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900/50">
+      {/* Reading area: full width; outline/tutor overlay on top */}
+      <div className="relative flex min-h-0 flex-1">
+        <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-slate-50 dark:bg-slate-950">
+          {/* Document area */}
+          {isPdf && fileUrl ? (
+            <div className="flex min-h-0 flex-1 flex-col">
+              <div className="min-h-0 flex-1">
+                <ReaderView
+                  isPdf={isPdf}
+                  fileUrl={fileUrl}
+                  docFormat={fmt}
+                  pageNumber={currentPage}
+                  totalPages={pages.length}
+                  pageText={pages[currentPage - 1]?.text ?? ''}
+                  onSelect={handleSelect}
+                  onAsk={(t) => handleAskFromSelection(t)}
+                  onNavigate={(p) => setPage(p)}
+                />
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="flex flex-1 justify-center overflow-y-auto overscroll-contain px-5 py-5 sm:px-8 sm:py-7">
+                <div
+                  className="w-full min-w-0"
+                  style={{ maxWidth: Math.max(app.settings.reader_width * 12, 420) }}
+                >
+                  <ReaderView
+                    isPdf={isPdf}
+                    fileUrl={fileUrl}
+                    docFormat={fmt}
+                    pageNumber={currentPage}
+                    totalPages={pages.length}
+                    pageText={pages[currentPage - 1]?.text ?? ''}
+                    onSelect={handleSelect}
+                    onAsk={(t) => handleAskFromSelection(t)}
+                    onNavigate={(p) => setPage(p)}
+                  />
+                  <div className="h-12" />
+                </div>
+              </div>
+
+              {/* Page navigation */}
+              <div className="flex h-10 shrink-0 items-center justify-between border-t border-slate-200 bg-white px-4 dark:border-slate-800 dark:bg-slate-900">
+                <span className="text-[11px] text-slate-400">
+                  {document.title} · read {formatDuration(reader.lastPageStay)}
+                </span>
+                <div className="flex items-center gap-3">
+                  <button
+                    onClick={() => setPage(currentPage - 1)}
+                    disabled={currentPage <= 1}
+                    className="flex h-7 w-7 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 disabled:opacity-30 dark:hover:bg-slate-800"
+                    aria-label="Previous page"
+                  >
+                    <ChevronLeft size={15} />
+                  </button>
+                  <div className="flex items-center gap-1 font-mono text-[12px]">
+                    <input
+                      value={currentPage}
+                      onChange={(e) => {
+                        const v = parseInt(e.target.value)
+                        if (!Number.isNaN(v)) setPage(v)
+                      }}
+                      className="w-12 rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-center text-[12px] dark:border-slate-600 dark:bg-slate-800"
+                      aria-label="Current page"
+                    />
+                    <span className="text-slate-400">/ {pages.length}</span>
+                  </div>
+                  <button
+                    onClick={() => setPage(currentPage + 1)}
+                    disabled={currentPage >= pages.length}
+                    className="flex h-7 w-7 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 disabled:opacity-30 dark:hover:bg-slate-800"
+                    aria-label="Next page"
+                  >
+                    <ChevronRight size={15} />
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
+        </main>
+
+        {/* Backdrop for drawers on small windows */}
+        {(compact && (reader.outlineOpen || reader.panelOpen)) && (
+          <div
+            className="absolute inset-0 z-20 bg-slate-900/30 backdrop-blur-[2px]"
+            onClick={() => {
+              reader.setOutline(false)
+              reader.setPanel(false)
+            }}
+          />
+        )}
+
+        {/* Outline drawer */}
+        <aside
+          className={clsx(
+            'absolute bottom-0 left-0 top-0 z-30 flex w-60 max-w-[80vw] flex-col overflow-hidden border-r border-slate-200 bg-white shadow-xl transition-transform duration-200 dark:border-slate-800 dark:bg-slate-900',
+            reader.outlineOpen ? 'translate-x-0' : '-translate-x-full',
+          )}
+          aria-hidden={!reader.outlineOpen}
+        >
+          <div className="flex h-10 shrink-0 items-center justify-between border-b border-slate-100 px-3 dark:border-slate-800">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Outline</span>
+            <Button variant="ghost" size="icon" onClick={() => reader.setOutline(false)} title="Close outline">
+              <X size={14} />
+            </Button>
+          </div>
+          <div className="min-h-0 flex-1 overflow-hidden">
             <Outline
               documentId={document.id}
               currentSectionId={reader.currentSectionId}
-              onNavigate={(id) => reader.gotoSection(id)}
+              onNavigate={reader.gotoSection}
             />
-          </aside>
-        )}
-
-        <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-slate-50 dark:bg-slate-950">
-          {/* Document area */}
-          <div className="flex flex-1 justify-center overflow-y-auto px-6 py-5">
-            <div className={clsx('w-full', 'reader-width')} style={{ maxWidth: app.settings.reader_width * 12 }}>
-              <ReaderView
-                isPdf={isPdf}
-                fileUrl={fileUrl}
-                docFormat={fmt}
-                pageNumber={currentPage}
-                pageText={pages[currentPage - 1]?.text ?? ''}
-                onSelect={handleSelect}
-                onAsk={(t) => handleAskFromSelection(t)}
-              />
-            </div>
           </div>
+        </aside>
 
-          {/* Page navigation */}
-          <div className="flex h-11 shrink-0 items-center justify-between border-t border-slate-200 bg-white px-4 dark:border-slate-800 dark:bg-slate-900">
-            <span className="text-[11px] text-slate-400">
-              {document.title} · read {formatDuration(reader.lastPageStay)}
-            </span>
-            <div className="flex items-center gap-3">
-              <button
-                onClick={() => setPage(currentPage - 1)}
-                disabled={currentPage <= 1}
-                className="flex h-7 w-7 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 disabled:opacity-30 dark:hover:bg-slate-800"
-                aria-label="Previous page"
-              >
-                <ChevronLeft size={15} />
-              </button>
-              <div className="flex items-center gap-1 font-mono text-[12px]">
-                <input
-                  value={currentPage}
-                  onChange={(e) => {
-                    const v = parseInt(e.target.value)
-                    if (!Number.isNaN(v)) setPage(v)
-                  }}
-                  className="w-12 rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-center text-[12px] dark:border-slate-600 dark:bg-slate-800"
-                  aria-label="Current page"
-                />
-                <span className="text-slate-400">/ {pages.length}</span>
-              </div>
-              <button
-                onClick={() => setPage(currentPage + 1)}
-                disabled={currentPage >= pages.length}
-                className="flex h-7 w-7 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 disabled:opacity-30 dark:hover:bg-slate-800"
-                aria-label="Next page"
-              >
-                <ChevronRight size={15} />
-              </button>
-            </div>
-          </div>
-        </main>
-
-        {reader.panelOpen && (
-          <aside className="w-[380px] shrink-0 border-l border-slate-200 dark:border-slate-800">
-            <TutorPanel onClose={() => reader.setPanel(false)} />
-          </aside>
-        )}
+        {/* Tutor panel drawer */}
+        <aside
+          className={clsx(
+            'absolute bottom-0 right-0 top-0 z-30 flex w-[360px] max-w-[88vw] flex-col overflow-hidden border-l border-slate-200 bg-white shadow-xl transition-transform duration-200 dark:border-slate-800 dark:bg-slate-900',
+            reader.panelOpen ? 'translate-x-0' : 'translate-x-full',
+          )}
+          aria-hidden={!reader.panelOpen}
+        >
+          <TutorPanel onClose={() => reader.setPanel(false)} />
+        </aside>
       </div>
 
       {comprehension && (
@@ -322,26 +432,38 @@ function ReaderView({
   fileUrl,
   docFormat,
   pageNumber,
+  totalPages,
   pageText,
   onSelect,
   onAsk,
+  onNavigate,
 }: {
   isPdf: boolean
   fileUrl: string | null
   docFormat: string
   pageNumber: number
+  totalPages: number
   pageText: string
   onSelect: (text: string) => void
   onAsk: (text: string) => void
+  onNavigate: (page: number) => void
 }) {
   if (isPdf && fileUrl) {
-    return <PdfView file={fileUrl} pageNumber={pageNumber} onSelect={onSelect} />
+    return (
+      <PdfView
+        file={fileUrl}
+        pageNumber={pageNumber}
+        totalPages={totalPages}
+        onSelect={onSelect}
+        onNavigate={onNavigate}
+      />
+    )
   }
   return (
     <div className="relative">
-      <div className="mb-3 flex items-center gap-2 text-[11px] text-slate-400">
+      <div className="mb-4 flex items-center gap-2 text-[11px] tracking-wide text-slate-400">
         <FileText size={12} />
-        {docFormat.toUpperCase()} · text page
+        {docFormat.toUpperCase()} · page {pageNumber}
       </div>
       <TextView text={pageText} onSelect={onSelect} onAsk={onAsk} />
     </div>

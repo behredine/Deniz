@@ -1,7 +1,7 @@
 use super::*;
 use rusqlite::{params, Connection};
 
-fn conn(state: &State<crate::AppState>) -> std::sync::MutexGuard<'_, Connection> {
+fn conn<'a>(state: &'a State<'a, crate::AppState>) -> std::sync::MutexGuard<'a, Connection> {
     state.db.conn.lock().unwrap()
 }
 
@@ -179,24 +179,8 @@ pub fn get_chunks(
 ) -> Result<Vec<serde_json::Value>, String> {
     let c = conn(&state);
     let limit = limit.unwrap_or(20);
-    let (sql, id_param) = match query {
-        Some(q) => (
-            "SELECT id, section_id, page_number, chunk_index, text FROM document_chunks
-             WHERE document_id = ?1 AND text LIKE ?2 ORDER BY chunk_index LIMIT ?3",
-            format!("%{}%", q),
-        ),
-        None => (
-            "SELECT id, section_id, page_number, chunk_index, text FROM document_chunks
-             WHERE document_id = ?1 ORDER BY chunk_index LIMIT ?2",
-            id_param_default(),
-        ),
-    };
-    let _ = id_param;
-    let _ = sql;
-    let _ = limit;
-    let _ = c;
-    // Keyword search over pages as a simple V1 retrieval path.
     let q = query.unwrap_or_default();
+    // Keyword search over pages as a simple V1 retrieval path.
     let mut stmt = c
         .prepare(
             "SELECT page_number, text FROM document_pages
@@ -206,7 +190,6 @@ pub fn get_chunks(
     let pattern = format!("%{}%", q);
     let rows = stmt
         .query_map(params![document_id, pattern, limit], |r| {
-            use rusqlite::Row;
             let page: i64 = r.get(0)?;
             let text: String = r.get(1)?;
             let snippet: String = text.chars().take(600).collect();
@@ -219,10 +202,6 @@ pub fn get_chunks(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
     Ok(rows)
-}
-
-fn id_param_default() -> String {
-    String::new()
 }
 
 #[tauri::command]

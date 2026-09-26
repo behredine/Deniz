@@ -121,8 +121,8 @@ export function ComprehensionCheck({
             className={clsx(
               'flex w-full items-center justify-between rounded-lg border px-3 py-2.5 text-left text-[13px] transition-colors',
               answers[qIdx]?.chosen === i
-                ? 'border-indigo-400 bg-indigo-50 dark:bg-indigo-500/10'
-                : 'border-slate-200 hover:border-indigo-300 hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800',
+                ? 'border-sky-500 bg-sky-50/80 text-sky-950 font-medium dark:bg-sky-500/15 dark:text-sky-200'
+                : 'border-slate-200 hover:border-sky-300 hover:bg-sky-50/30 dark:border-slate-700 dark:hover:bg-slate-800',
             )}
           >
             <span>{opt}</span>

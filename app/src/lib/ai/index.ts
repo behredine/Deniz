@@ -6,7 +6,7 @@ import type { AIContext, AIOperation, AIProvider, AIProviderKind } from '../../t
 import { db } from './cache'
 import { pickModel, estimateCost } from './router'
 import { createProvider, type ChatMessage } from './providers'
-import { extractJsonBlock, sanitizeChatOutput, validateQuiz, validateConceptExtract } from './schemas'
+import { extractJsonBlock, sanitizeChatOutput, validateQuiz, validateConceptExtract, validateChapterDetect } from './schemas'
 
 export interface AIRequest {
   operation: AIOperation
@@ -130,6 +130,14 @@ function buildSystemPrompt(op: AIOperation): string {
         'Questions must test understanding of the key ideas on this page. ' +
         'Respond ONLY with JSON: {"questions":[{"question":string,"options":[string × 4],"correct_idx":number,"explanation":string}]}.'
       )
+    case 'chapter_detect':
+      return (
+        base +
+        ' You are an expert textbook curriculum and document structure analyzer. ' +
+        'Extract all chapters of the book and for each chapter extract its subtopics from the provided document text, Table of Contents, and excerpts. ' +
+        'For each subtopic, provide a short and precise explanation based strictly on the material given in the book, along with 2-3 key points. ' +
+        'Respond ONLY with valid JSON matching: {"chapters":[{"chapter_number":string|number,"title":string,"start_page":number,"end_page":number,"subtopics":[{"title":string,"start_page":number,"explanation":string,"key_points":[string]}]}]}.'
+      )
     case 'notebook':
       return (
         base +
@@ -206,6 +214,23 @@ export async function extractConcepts(
   const parsed = extractJsonBlock(res.text)
   const validated = validateConceptExtract(parsed)
   if (!validated.valid) throw new Error(`Concept extraction failed: ${validated.errors.join('; ')}`)
+  return validated.data
+}
+
+export async function detectChaptersAI(
+  prompt: string,
+  context: AIContext,
+  settings: Parameters<typeof askAI>[1],
+): Promise<ReturnType<typeof validateChapterDetect>['data']> {
+  const res = await askAI(
+    { operation: 'chapter_detect', prompt, context, jsonMode: true },
+    settings,
+  )
+  const parsed = extractJsonBlock(res.text)
+  const validated = validateChapterDetect(parsed)
+  if (!validated.valid || !validated.data) {
+    throw new Error(`Chapter detection validation failed: ${validated.errors.join('; ')}`)
+  }
   return validated.data
 }
 

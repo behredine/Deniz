@@ -47,7 +47,9 @@ export function Outline({
   }
 
   const renderNode = (s: DocumentSection, depth: number) => {
-    const children = sections.filter((c) => c.parent_id === s.title && c.id !== s.id)
+    const children = sections.filter(
+      (c) => (c.parent_id === s.id || c.parent_id === s.title) && c.id !== s.id,
+    )
     const isCollapsed = collapsed.has(s.id)
     const active = s.id === currentSectionId
 
@@ -61,8 +63,8 @@ export function Outline({
           className={clsx(
             'flex w-full items-center gap-1 rounded-md px-2 py-1.5 text-left text-[12.5px] transition-colors',
             active
-              ? 'bg-indigo-500/10 font-medium text-indigo-600 dark:text-indigo-400'
-              : 'text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800',
+              ? 'bg-sky-500/12 font-semibold text-sky-700 dark:bg-sky-500/15 dark:text-sky-300 border-l-2 border-sky-500'
+              : 'text-slate-600 hover:bg-sky-50/70 hover:text-sky-900 dark:text-slate-400 dark:hover:bg-slate-800',
           )}
           style={{ paddingLeft: 8 + depth * 12 }}
         >
@@ -79,6 +81,6 @@ export function Outline({
     )
   }
 
-  const topLevel = sections.filter((s) => !s.parent_id || s.depth <= 1)
+  const topLevel = sections.filter((s) => !s.parent_id || s.level <= 1 || s.depth <= 1)
   return <div className="space-y-0.5 overflow-y-auto p-2">{topLevel.map((s) => renderNode(s, 0))}</div>
 }

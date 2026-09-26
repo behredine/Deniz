@@ -1,7 +1,7 @@
 use super::*;
-use rusqlite::Connection;
+use rusqlite::{params, Connection, OptionalExtension};
 
-fn conn(state: &State<crate::AppState>) -> std::sync::MutexGuard<'_, Connection> {
+fn conn<'a>(state: &'a State<'a, crate::AppState>) -> std::sync::MutexGuard<'a, Connection> {
     state.db.conn.lock().unwrap()
 }
 
@@ -27,7 +27,7 @@ pub fn record_learning_evidence(
         match kind.as_str() {
             "quiz_answer" => {
                 let correct = value.unwrap_or(0.0) >= 0.5;
-                let (qc, qt, tm, asked): (i64, i64, i64, i64) = c
+                let (qc, qt, tm, _asked): (i64, i64, i64, i64) = c
                     .query_row(
                         "SELECT quiz_correct, quiz_total, times_missed, times_asked
                          FROM learner_concept_state WHERE concept_id = ?1",
@@ -119,7 +119,6 @@ pub fn get_study_sessions(
             .map_err(|e| e.to_string())?,
         None => q
             .query_map([], |r| {
-                use rusqlite::Row;
                 Ok(serde_json::json!({
                     "id": r.get::<_, String>(0)?,
                     "document_id": r.get::<_, Option<String>>(1)?,
@@ -165,7 +164,6 @@ pub fn get_weak_concepts(
     let rows = match &document_id {
         Some(id) => q
             .query_map([id], |r| {
-                use rusqlite::Row;
                 Ok(serde_json::json!({
                     "name": r.get::<_, String>(0)?,
                     "confidence": r.get::<_, f64>(1)?,
@@ -182,7 +180,6 @@ pub fn get_weak_concepts(
             .map_err(|e| e.to_string())?,
         None => q
             .query_map([], |r| {
-                use rusqlite::Row;
                 Ok(serde_json::json!({
                     "name": r.get::<_, String>(0)?,
                     "confidence": r.get::<_, f64>(1)?,

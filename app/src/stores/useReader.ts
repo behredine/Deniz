@@ -87,14 +87,15 @@ export const useReader = create<ReaderState>((set, get) => ({
     void get().recordVisit()
     const doc = get().document
     if (doc) {
+      // Persist the last position to the DB without replacing the in-memory
+      // document object: recreating it changes its identity and causes any
+      // effect keyed on the document to re-run (e.g. re-loading the file blob).
       const { exec, timestamp } = await_import()
       void exec('UPDATE documents SET last_page = ?1, last_opened_at = ?2, updated_at = ?2 WHERE id = ?3', [
         clamped,
         timestamp(),
         doc.id,
-      ]).then(() => {
-        set((s) => ({ document: s.document ? { ...s.document, last_page: clamped } : s.document }))
-      })
+      ])
     }
   },
 

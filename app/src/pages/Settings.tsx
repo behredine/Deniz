@@ -67,13 +67,13 @@ export function SettingsPage() {
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
-              <KeyRound size={13} className="text-indigo-400" /> AI Providers
+              <KeyRound size={13} className="text-sky-500" /> AI Providers
             </CardTitle>
           </CardHeader>
           <CardBody className="space-y-4">
             {providers.map((p) => (
               <div key={p.id} className="flex items-center gap-3 rounded-lg border border-slate-100 p-3 dark:border-slate-700">
-                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-500/10 font-mono text-[10px] font-bold uppercase text-indigo-500">
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-500/10 font-mono text-[10px] font-bold uppercase text-sky-600 dark:text-sky-400">
                   {p.kind.slice(0, 3)}
                 </div>
                 <div className="min-w-0 flex-1">
@@ -255,7 +255,7 @@ export function SettingsPage() {
                 type="checkbox"
                 checked={settings.reduced_motion}
                 onChange={(e) => setSettings({ reduced_motion: e.target.checked })}
-                className="accent-indigo-500"
+                className="accent-sky-500"
               />
               Reduce motion
             </label>
@@ -287,7 +287,7 @@ export function SettingsPage() {
                 type="checkbox"
                 checked={settings.audio_shuffle}
                 onChange={(e) => setSettings({ audio_shuffle: e.target.checked })}
-                className="accent-indigo-500"
+                className="accent-sky-500"
               />
               Shuffle by default
             </label>

@@ -118,8 +118,8 @@ export function LibraryPage() {
 
         {documents.length === 0 && (
           <div className="flex flex-col items-center gap-4 py-24 text-center">
-            <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-500/15 to-violet-500/15 text-3xl">
-              <Upload size={26} className="text-indigo-500" />
+            <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-sky-500/15 to-teal-500/15 text-3xl">
+              <Upload size={26} className="text-sky-600 dark:text-sky-400" />
             </div>
             <div>
               <h3 className="text-sm font-semibold">Add documents to start learning</h3>

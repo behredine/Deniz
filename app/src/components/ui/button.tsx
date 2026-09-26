@@ -13,15 +13,15 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 
 const variants: Record<Variant, string> = {
   primary:
-    'bg-indigo-500 text-white hover:bg-indigo-400 active:bg-indigo-600 shadow-sm shadow-indigo-500/25',
+    'bg-gradient-to-r from-sky-600 to-teal-600 text-white hover:from-sky-500 hover:to-teal-500 active:from-sky-700 active:to-teal-700 shadow-sm shadow-sky-600/25',
   secondary:
-    'bg-slate-200 text-slate-800 hover:bg-slate-300 dark:bg-slate-700 dark:text-slate-100 dark:hover:bg-slate-600',
+    'bg-sky-50/80 text-slate-800 border border-sky-100 hover:bg-sky-100/80 dark:bg-slate-800/80 dark:text-sky-100 dark:border-slate-700 dark:hover:bg-slate-700',
   ghost:
-    'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100',
+    'text-slate-600 hover:bg-sky-50/70 hover:text-sky-900 dark:text-slate-300 dark:hover:bg-slate-800/60 dark:hover:text-sky-300',
   danger:
-    'bg-rose-600 text-white hover:bg-rose-500',
+    'bg-rose-600 text-white hover:bg-rose-500 shadow-sm shadow-rose-600/20',
   outline:
-    'border border-slate-300 text-slate-700 hover:bg-slate-50 dark:border-slate-600 dark:text-slate-200 dark:hover:bg-slate-800',
+    'border border-slate-300 text-slate-700 hover:bg-sky-50/50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800',
 }
 
 const sizes: Record<Size, string> = {
@@ -39,7 +39,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
         ref={ref}
         className={clsx(
           'inline-flex items-center justify-center rounded-lg font-medium',
-          'transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/60',
+          'transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/50',
           'disabled:opacity-50 disabled:pointer-events-none select-none',
           variants[variant],
           sizes[size],

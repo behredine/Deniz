@@ -34,7 +34,7 @@ pub mod migrations {
     use super::*;
 
     pub fn run(db: &Db) -> anyhow::Result<()> {
-        let mut conn = db.conn.lock().unwrap();
+        let conn = db.conn.lock().unwrap();
 
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))

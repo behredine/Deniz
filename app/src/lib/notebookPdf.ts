@@ -16,7 +16,7 @@ export interface NotebookPdfData {
   attempts: { score: number; total: number; correct: number; completed_at: string }[]
 }
 
-const SWATCH = rgb(0.36, 0.29, 0.95) // indigo accent
+const SWATCH = rgb(0.01, 0.52, 0.78) // deep sea azure accent
 const ROSE = rgb(0.85, 0.26, 0.35)
 const GREY = rgb(0.42, 0.45, 0.52)
 const DARK = rgb(0.12, 0.13, 0.16)

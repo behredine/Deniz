@@ -55,7 +55,7 @@ export function AudioMiniPlayer() {
             useAudio.getState().seek(t)
           }}
         >
-          <div className="h-full rounded-full bg-indigo-500" style={{ width: `${pct}%` }} />
+          <div className="h-full rounded-full bg-gradient-to-r from-sky-500 to-teal-500" style={{ width: `${pct}%` }} />
         </div>
         <span className="font-mono text-[10px] text-slate-400">{formatClock(duration || current.duration_s)}</span>
       </div>
@@ -69,7 +69,7 @@ export function AudioMiniPlayer() {
           step={0.05}
           value={volume}
           onChange={(e) => setVolume(parseFloat(e.target.value))}
-          className="h-1 w-full accent-indigo-500"
+          className="h-1 w-full accent-sky-500"
           aria-label="Volume"
         />
       </div>

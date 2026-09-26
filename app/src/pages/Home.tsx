@@ -40,15 +40,15 @@ export function HomePage() {
         <ContinueCard doc={lastDoc} onContinue={() => lastDoc && setRoute({ name: 'study', documentId: lastDoc.id })} />
 
         <div className="grid grid-cols-3 gap-4">
-          <StatCard icon={<Clock size={15} />} label="Today" value={formatDuration(stats.today)} tone="indigo" />
-          <StatCard icon={<BookOpen size={15} />} label="Documents" value={String(documents.length)} tone="sky" />
+          <StatCard icon={<Clock size={15} />} label="Today" value={formatDuration(stats.today)} tone="sky" />
+          <StatCard icon={<BookOpen size={15} />} label="Documents" value={String(documents.length)} tone="teal" />
           <StatCard icon={<TrendingUp size={15} />} label="Questions asked" value={String(stats.questions)} tone="emerald" />
         </div>
 
         <Card>
           <CardHeader className="flex items-center justify-between">
             <CardTitle>Recent documents</CardTitle>
-            <button onClick={() => setRoute({ name: 'library' })} className="text-xs text-indigo-500 hover:underline">
+            <button onClick={() => setRoute({ name: 'library' })} className="text-xs text-sky-600 hover:underline dark:text-sky-400">
               View library
             </button>
           </CardHeader>
@@ -105,10 +105,10 @@ function ContinueCard({ doc, onContinue }: { doc?: Document; onContinue: () => v
   if (!doc) return null
   return (
     <Card className="relative overflow-hidden">
-      <div className="absolute inset-0 bg-gradient-to-br from-indigo-500/10 via-transparent to-fuchsia-500/10" />
+      <div className="absolute inset-0 bg-gradient-to-br from-sky-500/12 via-cyan-500/8 to-teal-500/8" />
       <CardBody className="relative flex items-center justify-between py-6">
         <div className="space-y-1">
-          <div className="text-[11px] font-medium uppercase tracking-wider text-indigo-500">Continue studying</div>
+          <div className="text-[11px] font-bold uppercase tracking-wider text-sky-600 dark:text-sky-400">Continue studying</div>
           <h2 className="text-base font-semibold">{doc.title}</h2>
           <div className="flex items-center gap-3 text-xs text-slate-400">
             <span>Page {doc.last_page + 1}</span>
@@ -128,8 +128,9 @@ function ContinueCard({ doc, onContinue }: { doc?: Document; onContinue: () => v
 
 function StatCard({ icon, label, value, tone }: { icon: React.ReactNode; label: string; value: string; tone: string }) {
   const tones: Record<string, string> = {
-    indigo: 'bg-indigo-500/10 text-indigo-600 dark:text-indigo-400',
+    indigo: 'bg-sky-500/10 text-sky-600 dark:text-sky-400',
     sky: 'bg-sky-500/10 text-sky-600 dark:text-sky-400',
+    teal: 'bg-teal-500/10 text-teal-600 dark:text-teal-400',
     emerald: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400',
   }
   return (

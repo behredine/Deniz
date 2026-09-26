@@ -101,7 +101,7 @@ export function inferSections(
   const sections: ParsedSection[] = []
   const pageToSection = new Map<number, string>()
 
-  const headingRe = /^(chapter|part|section|unit|[0-9]+(\.[0-9]+)*)[\s\.\-–:]*\s*(.{2,120})$/i
+  const headingRe = /^(chapter|part|section|unit|[0-9]+(\.[0-9]+)*)[\s.\-–:]*\s*(.{2,120})$/i
 
   for (let i = 0; i < pages.length; i++) {
     const page = pages[i]

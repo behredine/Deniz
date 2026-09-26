@@ -95,6 +95,18 @@ export async function importFiles(files: FileList | File[]): Promise<void> {
         }
       }
 
+      // If AI is configured, detect chapters and subtopics using the connected AI
+      const aiProvider = (await import('../stores/useAI')).useAI.getState().activeProvider
+      if (aiProvider && aiProvider.enabled && aiProvider.api_key) {
+        try {
+          library.updateTask(id, { stage: 'AI detecting chapters & subtopics…', progress: 0.94 })
+          const { detectDocumentChapters } = await import('./ai/chapterDetection')
+          await detectDocumentChapters(doc.id)
+        } catch (aiErr) {
+          console.warn('AI chapter detection during import failed, keeping default sections:', aiErr)
+        }
+      }
+
       await exec('UPDATE documents SET status = ?1, updated_at = ?2 WHERE id = ?3', ['indexed', timestamp(), doc.id])
       library.upsertDocument({ ...doc, status: 'indexed' })
       library.updateTask(id, { stage: 'Done', progress: 1 })

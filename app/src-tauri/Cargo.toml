@@ -16,7 +16,7 @@ tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2"
 tauri-plugin-store = "2"
-tauri-plugin-http = "2"
+tauri-plugin-http = "=2.6.0"
 tauri-plugin-os = "2"
 tauri-plugin-shell = "2"
 

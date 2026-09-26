@@ -3,7 +3,7 @@ pub mod helpers;
 
 use db::Db;
 
-use tauri::{Manager, State};
+use tauri::Manager;
 
 pub struct AppState {
     pub db: Db,

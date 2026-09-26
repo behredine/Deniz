@@ -162,7 +162,7 @@ function ConfidenceList({ rows, tone, empty }: { rows: ConceptStat[]; tone: 'gre
           key={r.concept_id}
           className="group flex w-full items-center gap-2 rounded-md px-2 py-1 text-left hover:bg-slate-50 dark:hover:bg-slate-800/50"
         >
-          <TrendingUp size={12} className={clsx('shrink-0 text-slate-300 group-hover:text-indigo-400')} />
+          <TrendingUp size={12} className={clsx('shrink-0 text-slate-300 group-hover:text-sky-500')} />
           <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{r.name}</span>
           <Badge tone={tone}>{Math.round(r.confidence * 100)}%</Badge>
           <span className="text-[10px] text-slate-400">
@@ -186,7 +186,7 @@ function Stat({ icon, label, value }: { icon: React.ReactNode; label: string; va
   return (
     <Card>
       <CardBody className="flex items-center gap-3">
-        <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-500/10 text-indigo-500">{icon}</div>
+        <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-500/10 text-sky-600 dark:text-sky-400">{icon}</div>
         <div>
           <div className="text-sm font-semibold">{value}</div>
           <div className="text-[11px] text-slate-400">{label}</div>

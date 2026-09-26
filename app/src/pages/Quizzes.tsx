@@ -224,7 +224,7 @@ function QuizPlayer({
       <CardHeader className="border-b border-slate-100 dark:border-slate-800">
         <div className="flex items-center justify-between">
           <CardTitle>{quiz.title}</CardTitle>
-          <Badge tone="indigo">{quiz.difficulty}</Badge>
+          <Badge tone="sky">{quiz.difficulty}</Badge>
         </div>
       </CardHeader>
       <CardBody className="space-y-6">
@@ -256,7 +256,7 @@ function QuestionBlock({
   return (
     <div>
       <div className="mb-2 flex items-start gap-2">
-        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-indigo-500/10 font-mono text-[11px] font-semibold text-indigo-500">
+        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-sky-500/10 font-mono text-[11px] font-semibold text-sky-600 dark:text-sky-400">
           {qi + 1}
         </span>
         <p className="text-[14px] font-medium leading-snug">{q.question}</p>
@@ -269,8 +269,8 @@ function QuestionBlock({
             className={clsx(
               'flex items-center gap-2 rounded-lg border px-3 py-2 text-left text-[13px] transition-colors',
               chosen === oi
-                ? 'border-indigo-400 bg-indigo-50 dark:bg-indigo-500/10'
-                : 'border-slate-200 hover:border-indigo-300 hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800',
+                ? 'border-sky-500 bg-sky-50/80 text-sky-950 font-medium dark:bg-sky-500/15 dark:text-sky-200'
+                : 'border-slate-200 hover:border-sky-300 hover:bg-sky-50/30 dark:border-slate-700 dark:hover:bg-slate-800',
             )}
           >
             <span className="font-mono text-[10px] text-slate-400">{String.fromCharCode(65 + oi)}</span>

@@ -1,7 +1,7 @@
 use super::*;
-use rusqlite::Connection;
+use rusqlite::{params, Connection, OptionalExtension};
 
-fn conn(state: &State<crate::AppState>) -> std::sync::MutexGuard<'_, Connection> {
+fn conn<'a>(state: &'a State<'a, crate::AppState>) -> std::sync::MutexGuard<'a, Connection> {
     state.db.conn.lock().unwrap()
 }
 
