@@ -26,6 +26,7 @@ interface AudioState {
   addTracks: (tracks: Omit<AudioTrack, 'id' | 'added_at'>[]) => Promise<void>
   removeTrack: (id: string) => Promise<void>
   savePlaylist: (name: string, trackIds: string[]) => Promise<void>
+  dismiss: () => void
 }
 
 let audioEl: HTMLAudioElement | null = null
@@ -129,6 +130,14 @@ export const useAudio = create<AudioState>((set, get) => ({
     const el = getAudio()
     el.volume = v
     set({ volume: v })
+  },
+
+  dismiss: () => {
+    const el = audioEl
+    if (el) {
+      el.pause()
+    }
+    set({ playing: false, currentIndex: -1, queue: [] })
   },
 
   addTracks: async (incoming) => {

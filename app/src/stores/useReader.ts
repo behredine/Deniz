@@ -33,8 +33,8 @@ export const useReader = create<ReaderState>((set, get) => ({
   currentPage: 1,
   currentSectionId: null,
   distractionFree: false,
-  outlineOpen: true,
-  panelOpen: true,
+  outlineOpen: false,
+  panelOpen: false,
   sessionId: null,
   pageEnteredAt: Date.now(),
   lastPageStay: 0,
@@ -68,6 +68,8 @@ export const useReader = create<ReaderState>((set, get) => ({
       currentSectionId,
       pageEnteredAt: Date.now(),
       lastPageStay: 0,
+      outlineOpen: false,
+      panelOpen: false,
     })
   },
 

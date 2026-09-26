@@ -8,10 +8,11 @@ import { useReader } from '../../stores/useReader'
 import { useLibrary } from '../../stores/useLibrary'
 import { clsx } from 'clsx'
 import {
-  BookOpen, Brain, Home, Library, ListChecks, Mic2, NotebookPen, Settings, TrendingUp, Waves,
+  BookOpen, Brain, Home, Library, ListChecks, Mic2, NotebookPen, Settings, TrendingUp,
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { AudioMiniPlayer } from '../audio/AudioMiniPlayer'
+import { WaterWaveMark } from '../ui/WaterWaveMark'
 
 const NAV: { route: Route['name']; label: string; icon: typeof Home }[] = [
   { route: 'home', label: 'Home', icon: Home },
@@ -61,10 +62,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   if (distractionFree) return <>{children}</>
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-slate-50 text-slate-900 dark:bg-[#071322] dark:text-slate-100">
+    <div className="flex h-screen w-screen overflow-hidden bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       <aside
         className={clsx(
-          'flex shrink-0 flex-col border-r border-slate-200/80 bg-white transition-all duration-200 dark:border-slate-800/80 dark:bg-[#09182b]',
+          'flex shrink-0 flex-col border-r border-slate-200/80 bg-white transition-all duration-200 dark:border-slate-800/80 dark:bg-slate-900',
           collapsed ? 'w-[54px]' : 'w-52',
         )}
       >
@@ -72,12 +73,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           className="flex h-13 items-center gap-2.5 px-3.5 text-left transition-opacity hover:opacity-90"
           onClick={() => setRoute({ name: 'home' })}
         >
-          <div className="flex h-7.5 w-7.5 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-cyan-500 via-sky-600 to-blue-700 text-white shadow-sm shadow-sky-500/25">
-            <Waves size={16} strokeWidth={2.4} />
+          <div className="flex h-7.5 w-7.5 shrink-0 items-center justify-center rounded-lg bg-slate-800 text-teal-300 dark:bg-slate-700">
+            <WaterWaveMark size={19} />
           </div>
           {!collapsed && (
             <div className="flex flex-col min-w-0">
-              <span className="text-[14.5px] font-bold tracking-tight bg-gradient-to-r from-sky-600 via-cyan-600 to-teal-600 bg-clip-text text-transparent dark:from-sky-400 dark:to-teal-300">
+              <span className="text-[14.5px] font-bold tracking-tight text-slate-900 dark:text-slate-100">
                 Deniz
               </span>
               <span className="text-[9px] font-semibold tracking-widest uppercase text-slate-400 -mt-0.5">
@@ -102,8 +103,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 className={clsx(
                   'flex h-8.5 items-center gap-2.5 rounded-lg px-2.5 text-[13px] font-medium transition-colors',
                   isStudyish
-                    ? 'bg-sky-500/12 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300 font-semibold'
-                    : 'text-slate-600 hover:bg-sky-50/70 hover:text-sky-900 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-100',
+                    ? 'bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-slate-100 font-semibold'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-100',
                 )}
               >
                 <Icon size={16} className="shrink-0" />

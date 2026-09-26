@@ -5,10 +5,10 @@ import { useAudio } from '../../stores/useAudio'
 import { useApp } from '../../stores/useApp'
 import { formatClock } from '../../lib/platform'
 import { Button } from '../ui/button'
-import { Pause, Play, SkipBack, SkipForward, Volume2 } from 'lucide-react'
+import { Pause, Play, SkipBack, SkipForward, Volume2, X } from 'lucide-react'
 
 export function AudioMiniPlayer() {
-  const { queue, currentIndex, playing, currentTime, duration, toggle, next, prev, volume, setVolume } =
+  const { queue, currentIndex, playing, currentTime, duration, toggle, next, prev, volume, setVolume, dismiss } =
     useAudio()
   const setRoute = useApp((s) => s.setRoute)
   const current = queue[currentIndex]
@@ -19,7 +19,7 @@ export function AudioMiniPlayer() {
   return (
     <div className="pointer-events-auto absolute bottom-0 left-0 right-0 z-40 flex items-center gap-3 border-t border-slate-200/80 bg-white/95 px-4 py-2 shadow-lg backdrop-blur dark:border-slate-800 dark:bg-slate-900/95">
       <button onClick={() => setRoute({ name: 'audio' })} className="group flex min-w-0 items-center gap-2.5">
-        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-gradient-to-br from-indigo-500 to-fuchsia-600 text-[10px] font-semibold text-white group-hover:opacity-90">
+        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-blue-600 text-[10px] font-semibold text-white group-hover:opacity-90">
           ♫
         </div>
         <div className="min-w-0 text-left">
@@ -55,7 +55,7 @@ export function AudioMiniPlayer() {
             useAudio.getState().seek(t)
           }}
         >
-          <div className="h-full rounded-full bg-gradient-to-r from-sky-500 to-teal-500" style={{ width: `${pct}%` }} />
+          <div className="h-full rounded-full bg-blue-500" style={{ width: `${pct}%` }} />
         </div>
         <span className="font-mono text-[10px] text-slate-400">{formatClock(duration || current.duration_s)}</span>
       </div>
@@ -69,10 +69,21 @@ export function AudioMiniPlayer() {
           step={0.05}
           value={volume}
           onChange={(e) => setVolume(parseFloat(e.target.value))}
-          className="h-1 w-full accent-sky-500"
+          className="h-1 w-full accent-blue-600"
           aria-label="Volume"
         />
       </div>
+
+      <Button
+        variant="ghost"
+        size="icon"
+        onClick={dismiss}
+        title="Close player"
+        aria-label="Close audio player"
+        className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+      >
+        <X size={14} />
+      </Button>
     </div>
   )
 }

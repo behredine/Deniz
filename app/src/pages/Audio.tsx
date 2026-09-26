@@ -88,12 +88,12 @@ export function AudioPage() {
                   key={t.id}
                   className={clsx(
                     'group flex items-center gap-2 rounded-lg px-2 py-1.5',
-                    currentId === t.id && 'bg-sky-500/10 text-sky-800 dark:text-sky-300',
+                    currentId === t.id && 'bg-blue-50 text-blue-800 dark:bg-blue-500/15 dark:text-blue-300',
                   )}
                 >
                   <button
                     onClick={() => player.playTrack(t, tracks)}
-                    className="flex h-7 w-7 items-center justify-center rounded-md bg-slate-100 text-slate-600 group-hover:bg-gradient-to-r group-hover:from-sky-600 group-hover:to-teal-600 group-hover:text-white dark:bg-slate-700 dark:text-slate-300"
+                    className="flex h-7 w-7 items-center justify-center rounded-md bg-slate-100 text-slate-600 group-hover:bg-blue-600 group-hover:text-white dark:bg-slate-700 dark:text-slate-300"
                     aria-label={`Play ${t.title}`}
                   >
                     {currentId === t.id && player.playing ? <Pause size={12} /> : <Play size={12} />}
@@ -161,7 +161,7 @@ export function AudioPage() {
               )}
               {playlists.map((p) => (
                 <div key={p.id} className="flex items-center gap-2 rounded-lg border border-slate-100 px-3 py-2 dark:border-slate-700">
-                  <Music2 size={13} className="text-sky-500" />
+                  <Music2 size={13} className="text-blue-500" />
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-[13px] font-medium">{p.name}</div>
                     <div className="text-[11px] text-slate-400">{p.tracks.length} tracks</div>
@@ -194,7 +194,7 @@ function PlayerCard() {
   return (
     <Card>
       <CardBody className="flex items-center gap-4 py-4">
-        <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-cyan-500 via-sky-600 to-teal-700 text-lg text-white shadow-sm shadow-sky-500/25">
+        <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl bg-blue-600 text-lg text-white">
           ♫
         </div>
         <div className="min-w-0 flex-1">
@@ -211,14 +211,14 @@ function PlayerCard() {
               }}
             >
               <div
-                className="h-full rounded-full bg-gradient-to-r from-sky-500 to-teal-500"
+                className="h-full rounded-full bg-blue-500"
                 style={{ width: `${player.duration > 0 ? (player.currentTime / player.duration) * 100 : 0}%` }}
               />
             </div>
             <span className="font-mono text-[10px] text-slate-400">{formatClock(player.duration || current?.duration_s || 0)}</span>
           </div>
           <div className="mt-2 flex items-center gap-1.5">
-            <Button variant="ghost" size="icon" onClick={() => useAudio.setState({ shuffle: !player.shuffle })} className={clsx(player.shuffle && 'text-sky-600 dark:text-sky-400')} title="Shuffle">
+            <Button variant="ghost" size="icon" onClick={() => useAudio.setState({ shuffle: !player.shuffle })} className={clsx(player.shuffle && 'text-blue-600 dark:text-blue-400')} title="Shuffle">
               <Shuffle size={13} />
             </Button>
             <Button variant="ghost" size="icon" onClick={player.prev} aria-label="Previous">

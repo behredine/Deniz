@@ -80,3 +80,38 @@ export function formatClock(seconds: number): string {
 export function clamp(v: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, v))
 }
+
+export async function setWindowFullscreen(fullscreen: boolean): Promise<void> {
+  if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+    try {
+      const { getCurrentWindow } = await import('@tauri-apps/api/window')
+      await getCurrentWindow().setFullscreen(fullscreen)
+      return
+    } catch {
+      // Fall through to browser Fullscreen API
+    }
+  }
+
+  if (typeof document !== 'undefined') {
+    try {
+      if (fullscreen) {
+        if (!document.fullscreenElement) {
+          await document.documentElement.requestFullscreen?.()
+        }
+      } else {
+        if (document.fullscreenElement) {
+          await document.exitFullscreen?.()
+        }
+      }
+    } catch {
+      // User gesture or permission limits handled gracefully
+    }
+  }
+}
+
+export function isWindowFullscreen(): boolean {
+  if (typeof document !== 'undefined' && !!document.fullscreenElement) {
+    return true
+  }
+  return false
+}

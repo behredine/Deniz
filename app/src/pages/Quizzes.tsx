@@ -139,6 +139,7 @@ export function QuizzesPage({ documentId }: { documentId?: string }) {
             answers={answers}
             setAnswers={setAnswers}
             onSubmit={submit}
+            onCancel={() => setQuiz(null)}
           />
         )}
 
@@ -213,25 +214,39 @@ function QuizPlayer({
   answers,
   setAnswers,
   onSubmit,
+  onCancel,
 }: {
   quiz: Quiz
   answers: Map<string, number>
   setAnswers: (cb: (prev: Map<string, number>) => Map<string, number>) => void
   onSubmit: () => void
+  onCancel?: () => void
 }) {
   return (
     <Card>
       <CardHeader className="border-b border-slate-100 dark:border-slate-800">
         <div className="flex items-center justify-between">
           <CardTitle>{quiz.title}</CardTitle>
-          <Badge tone="sky">{quiz.difficulty}</Badge>
+          <div className="flex items-center gap-2">
+            <Badge tone="sky">{quiz.difficulty}</Badge>
+            {onCancel && (
+              <Button variant="ghost" size="sm" onClick={onCancel} className="text-slate-400 hover:text-slate-600">
+                Cancel
+              </Button>
+            )}
+          </div>
         </div>
       </CardHeader>
       <CardBody className="space-y-6">
         {quiz.questions.map((q, qi) => (
           <QuestionBlock key={q.id} q={q} qi={qi} answers={answers} setAnswers={setAnswers} />
         ))}
-        <div className="flex justify-end pt-2">
+        <div className="flex items-center justify-between pt-2">
+          {onCancel ? (
+            <Button variant="ghost" onClick={onCancel}>
+              Exit quiz
+            </Button>
+          ) : <div />}
           <Button onClick={onSubmit} disabled={answers.size < quiz.questions.length}>
             Submit quiz
           </Button>

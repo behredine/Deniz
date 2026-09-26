@@ -745,7 +745,7 @@ export function PdfView({
   )
 
   return (
-    <div ref={scrollRef} className={`pdf-scroll reader-scroll relative h-full min-h-0 overflow-auto bg-slate-200/70 dark:bg-slate-950 ${className ?? ''}`} style={{ overflowAnchor: 'none' }}>
+    <div ref={scrollRef} className={`pdf-scroll reader-scroll relative h-full min-h-0 ${mode === 'fit-width' ? 'overflow-x-hidden overflow-y-auto' : 'overflow-auto'} bg-slate-200/70 dark:bg-slate-950 ${className ?? ''}`} style={{ overflowAnchor: 'none', overscrollBehaviorX: 'none' }}>
       {!ready && !error ? (
         <div className="flex h-full min-h-[320px] flex-col items-center justify-center gap-3 text-slate-400">
           <span className="h-5 w-5 animate-spin rounded-full border-2 border-indigo-500 border-t-transparent" />

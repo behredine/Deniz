@@ -236,15 +236,15 @@ export function StudyPage({ documentId }: { documentId: string }) {
         {/* Subtle Reading Progress Line along the top edge */}
         <div className="fixed top-0 left-0 right-0 h-[2.5px] z-50 bg-slate-500/10">
           <div
-            className="h-full bg-gradient-to-r from-cyan-400 via-sky-500 to-teal-400 transition-all duration-300"
+            className="h-full bg-teal-600 transition-all duration-300"
             style={{ width: `${pages.length ? (currentPage / pages.length) * 100 : 0}%` }}
           />
         </div>
 
         {/* Floating Zen Header */}
-        <header className="fixed top-3 left-1/2 -translate-x-1/2 z-40 flex items-center gap-1.5 sm:gap-2 rounded-full border border-slate-200/80 bg-white/92 px-3 py-1.5 shadow-xl shadow-slate-950/10 backdrop-blur-md transition-all dark:border-slate-800/80 dark:bg-[#071322]/92">
+        <header className="fixed top-3 left-1/2 -translate-x-1/2 z-40 flex items-center gap-1.5 sm:gap-2 rounded-lg border border-slate-200/80 bg-white/92 px-3 py-1.5 shadow-lg shadow-slate-950/10 backdrop-blur-md transition-all dark:border-slate-800/80 dark:bg-[#071322]/92">
           <div className="flex items-center gap-1.5 min-w-0 pr-1">
-            <BookOpen size={13} className="shrink-0 text-sky-500" />
+            <BookOpen size={13} className="shrink-0 text-teal-700 dark:text-teal-300" />
             <span className="max-w-[140px] sm:max-w-[220px] truncate text-[12px] font-semibold tracking-tight">
               {document.title}
             </span>
@@ -312,7 +312,7 @@ export function StudyPage({ documentId }: { documentId: string }) {
             title="Theme (Ocean / Warm Sepia / Light)"
           >
             {fsTheme === 'ocean' ? (
-              <Moon size={12} className="text-sky-400" />
+              <Moon size={12} className="text-teal-600 dark:text-teal-300" />
             ) : fsTheme === 'sepia' ? (
               <Sun size={12} className="text-amber-500" />
             ) : (
@@ -326,7 +326,7 @@ export function StudyPage({ documentId }: { documentId: string }) {
             variant="secondary"
             size="sm"
             onClick={() => void toggleFullscreen(false)}
-            className="h-7 rounded-full gap-1 px-2.5 text-[11px] font-medium shadow-sm hover:border-sky-400/50"
+            className="h-7 rounded-md gap-1 px-2.5 text-[11px] font-medium shadow-sm hover:border-teal-500/60"
             title="Exit Fullscreen Focus (Esc or F)"
           >
             <Minimize2 size={12} />
@@ -444,7 +444,7 @@ export function StudyPage({ documentId }: { documentId: string }) {
           aria-label="Toggle document outline"
           aria-expanded={outlineOpen}
           aria-controls="study-outline-panel"
-          className={clsx(outlineOpen && 'text-sky-600 dark:text-sky-400')}
+            className={clsx(outlineOpen && 'text-teal-700 dark:text-teal-300')}
         >
           <ListChecks size={14} />
         </Button>
@@ -463,7 +463,7 @@ export function StudyPage({ documentId }: { documentId: string }) {
             onClick={() => void toggleFullscreen(true)}
             title="Fullscreen Focus Mode (F)"
             aria-label="Fullscreen Focus Mode"
-            className="text-slate-600 hover:text-sky-600 dark:text-slate-400 dark:hover:text-sky-400"
+            className="text-slate-600 hover:text-teal-700 dark:text-slate-400 dark:hover:text-teal-300"
           >
             <Maximize2 size={14} />
           </Button>
@@ -485,8 +485,8 @@ export function StudyPage({ documentId }: { documentId: string }) {
       </div>
 
       {/* Reading area: full width; outline/tutor overlay on top */}
-      <div className="relative flex min-h-0 flex-1 overflow-hidden">
-        <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-slate-50 dark:bg-slate-950">
+      <div className="relative flex min-h-0 flex-1 items-stretch overflow-hidden">
+        <main className="relative flex min-w-0 flex-1 basis-0 flex-col overflow-hidden bg-slate-50 transition-[width] duration-200 ease-out dark:bg-slate-950">
           {/* Document area */}
           {isPdf && fileUrl ? (
             <div className="flex min-h-0 flex-1 flex-col">
@@ -568,33 +568,14 @@ export function StudyPage({ documentId }: { documentId: string }) {
           )}
         </main>
 
-        {/* Backdrop for overlay drawers on compact/small windows or outline */}
-        <div
-          className={clsx(
-            'absolute inset-0 z-20 transition-opacity duration-250 ease-out',
-            outlineOpen || (compact && panelOpen)
-              ? 'pointer-events-auto opacity-100'
-              : 'pointer-events-none opacity-0',
-            compact
-              ? 'bg-slate-900/40 backdrop-blur-[2px]'
-              : 'cursor-pointer bg-slate-900/10 dark:bg-slate-950/20',
-          )}
-          onClick={() => {
-            setOutline(false)
-            if (compact) setPanel(false)
-          }}
-          title="Click to close open panel"
-          aria-hidden={!outlineOpen && !(compact && panelOpen)}
-        />
-
-        {/* Outline drawer: slides in from the left as an overlay */}
+        {/* Outline drawer: docks beside the document so it never covers the page. */}
         <aside
           id="study-outline-panel"
           className={clsx(
-            'absolute bottom-0 left-0 top-0 z-30 flex w-80 max-w-[85vw] flex-col overflow-hidden border-r border-slate-200/90 bg-white shadow-[8px_0_30px_rgba(15,23,42,0.12)] transition-[transform,opacity,box-shadow] duration-250 ease-out will-change-transform dark:border-slate-800/90 dark:bg-slate-900 dark:shadow-[8px_0_30px_rgba(0,0,0,0.28)]',
+            'relative z-20 flex h-full shrink-0 flex-col overflow-hidden border-r border-slate-200/90 bg-white shadow-[8px_0_30px_rgba(15,23,42,0.12)] transition-[width,transform,opacity] duration-200 ease-out will-change-transform dark:border-slate-800/90 dark:bg-slate-900 dark:shadow-[8px_0_30px_rgba(0,0,0,0.28)]',
             outlineOpen
-              ? 'translate-x-0 opacity-100 pointer-events-auto'
-              : '-translate-x-full opacity-0 pointer-events-none',
+              ? 'w-[min(320px,26vw)] min-w-[240px] translate-x-0 opacity-100 pointer-events-auto'
+              : 'w-0 min-w-0 -translate-x-2 opacity-0 pointer-events-none border-r-0',
           )}
           aria-hidden={!outlineOpen}
         >
@@ -616,26 +597,17 @@ export function StudyPage({ documentId }: { documentId: string }) {
           </div>
         </aside>
 
-        {/* Tutor panel: On desktop it docks side-by-side without covering the document; on mobile/compact it overlays */}
+        {/* Tutor panel: always docks beside the document so resizing stays honest. */}
         <aside
           className={clsx(
-            compact
-              ? clsx(
-                  'absolute bottom-0 right-0 top-0 z-30 flex w-[370px] max-w-[90vw] flex-col overflow-hidden border-l border-slate-200/90 bg-white shadow-2xl transition-all duration-200 dark:border-slate-800/90 dark:bg-slate-900',
-                  panelOpen
-                    ? 'translate-x-0 opacity-100 pointer-events-auto'
-                    : 'translate-x-full opacity-0 pointer-events-none invisible',
-                )
-              : clsx(
-                  'relative z-20 flex flex-col shrink-0 overflow-hidden border-l border-slate-200/90 bg-white dark:border-slate-800/90 dark:bg-slate-900 transition-all duration-200',
-                  panelOpen
-                    ? 'w-[370px] xl:w-[410px] opacity-100 pointer-events-auto'
-                    : 'w-0 border-l-0 opacity-0 pointer-events-none invisible',
-                ),
+            'relative z-20 flex h-full shrink-0 flex-col overflow-hidden border-l border-slate-200/90 bg-white shadow-[-8px_0_30px_rgba(15,23,42,0.10)] transition-[width,transform,opacity] duration-200 ease-out will-change-transform dark:border-slate-800/90 dark:bg-slate-900 dark:shadow-[-8px_0_30px_rgba(0,0,0,0.26)]',
+            panelOpen
+              ? 'w-[min(410px,38vw)] min-w-[280px] translate-x-0 opacity-100 pointer-events-auto'
+              : 'w-0 min-w-0 translate-x-2 opacity-0 pointer-events-none border-l-0',
           )}
           aria-hidden={!panelOpen}
         >
-          <div className="w-[370px] xl:w-[410px] h-full flex flex-col min-h-0">
+          <div className="flex h-full min-h-0 w-full min-w-0 flex-col">
             <TutorPanel onClose={() => setPanel(false)} />
           </div>
         </aside>

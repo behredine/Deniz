@@ -14,10 +14,10 @@ export function Badge({
     green: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300',
     amber: 'bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300',
     rose: 'bg-rose-100 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300',
-    indigo: 'bg-sky-100 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300',
-    sky: 'bg-sky-100 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300',
-    ocean: 'bg-sky-500/12 text-sky-700 border border-sky-200/50 dark:bg-sky-500/15 dark:text-sky-300 dark:border-sky-500/30',
-    teal: 'bg-teal-500/12 text-teal-700 border border-teal-200/50 dark:bg-teal-500/15 dark:text-teal-300 dark:border-teal-500/30',
+    indigo: 'bg-blue-50 text-blue-700 dark:bg-blue-500/15 dark:text-blue-300',
+    sky: 'bg-blue-50 text-blue-700 dark:bg-blue-500/15 dark:text-blue-300',
+    ocean: 'bg-blue-50 text-blue-700 border border-blue-200/50 dark:bg-blue-500/15 dark:text-blue-300 dark:border-blue-500/30',
+    teal: 'bg-blue-50 text-blue-700 border border-blue-200/50 dark:bg-blue-500/15 dark:text-blue-300 dark:border-blue-500/30',
   }
   return (
     <span
@@ -36,7 +36,7 @@ export function Progress({ value, className }: { value: number; className?: stri
   return (
     <div className={clsx('h-1.5 w-full overflow-hidden rounded-full bg-slate-200/70 dark:bg-slate-800', className)}>
       <div
-        className="h-full rounded-full bg-gradient-to-r from-sky-500 to-teal-500 transition-all duration-300"
+        className="h-full rounded-full bg-blue-500 transition-all duration-300"
         style={{ width: `${Math.min(100, Math.max(0, value * 100))}%` }}
       />
     </div>

@@ -48,7 +48,7 @@ export function HomePage() {
         <Card>
           <CardHeader className="flex items-center justify-between">
             <CardTitle>Recent documents</CardTitle>
-            <button onClick={() => setRoute({ name: 'library' })} className="text-xs text-sky-600 hover:underline dark:text-sky-400">
+            <button onClick={() => setRoute({ name: 'library' })} className="text-xs text-blue-600 hover:underline dark:text-blue-400">
               View library
             </button>
           </CardHeader>
@@ -104,11 +104,10 @@ export function HomePage() {
 function ContinueCard({ doc, onContinue }: { doc?: Document; onContinue: () => void }) {
   if (!doc) return null
   return (
-    <Card className="relative overflow-hidden">
-      <div className="absolute inset-0 bg-gradient-to-br from-sky-500/12 via-cyan-500/8 to-teal-500/8" />
+    <Card>
       <CardBody className="relative flex items-center justify-between py-6">
         <div className="space-y-1">
-          <div className="text-[11px] font-bold uppercase tracking-wider text-sky-600 dark:text-sky-400">Continue studying</div>
+          <div className="text-[11px] font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400">Continue studying</div>
           <h2 className="text-base font-semibold">{doc.title}</h2>
           <div className="flex items-center gap-3 text-xs text-slate-400">
             <span>Page {doc.last_page + 1}</span>
@@ -128,10 +127,10 @@ function ContinueCard({ doc, onContinue }: { doc?: Document; onContinue: () => v
 
 function StatCard({ icon, label, value, tone }: { icon: React.ReactNode; label: string; value: string; tone: string }) {
   const tones: Record<string, string> = {
-    indigo: 'bg-sky-500/10 text-sky-600 dark:text-sky-400',
-    sky: 'bg-sky-500/10 text-sky-600 dark:text-sky-400',
-    teal: 'bg-teal-500/10 text-teal-600 dark:text-teal-400',
-    emerald: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400',
+    indigo: 'bg-blue-50 text-blue-600 dark:bg-blue-500/10 dark:text-blue-400',
+    sky: 'bg-blue-50 text-blue-600 dark:bg-blue-500/10 dark:text-blue-400',
+    teal: 'bg-blue-50 text-blue-600 dark:bg-blue-500/10 dark:text-blue-400',
+    emerald: 'bg-blue-50 text-blue-600 dark:bg-blue-500/10 dark:text-blue-400',
   }
   return (
     <Card>

@@ -73,7 +73,7 @@ export function TextView({
         </div>
       )}
       <style>{`
-        .reader-prose::selection { background: rgba(99, 102, 241, 0.25); }
+        .reader-prose::selection { background: rgba(14, 165, 233, 0.3); }
       `}</style>
     </div>
   )

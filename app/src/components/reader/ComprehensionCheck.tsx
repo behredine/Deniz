@@ -1,10 +1,10 @@
 // Comprehension check (spec §14-15): lightweight 3-question interruption
 // after a configurable threshold of meaningful page engagement.
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { Quiz, QuizQuestion } from '../../types'
 import { clsx } from 'clsx'
-import { AlertCircle, CheckCircle2, XCircle } from 'lucide-react'
+import { AlertCircle, CheckCircle2, XCircle, X } from 'lucide-react'
 import { Button } from '../ui/button'
 import { recordQuizAnswer } from '../../lib/learning'
 
@@ -46,7 +46,7 @@ export function ComprehensionCheck({
       .map((a) => a.q)
 
     return (
-      <Modal>
+      <Modal onClose={onDismiss}>
         <div className="mb-4 flex items-center gap-2">
           {pct >= 0.67 ? (
             <CheckCircle2 size={18} className="text-emerald-500" />
@@ -103,7 +103,7 @@ export function ComprehensionCheck({
   if (qIdx >= questions.length) return null
 
   return (
-    <Modal>
+    <Modal onClose={onPostpone}>
       <div className="mb-1 text-[11px] font-medium uppercase tracking-wider text-slate-400">
         Quick check · {qIdx + 1} of {questions.length}
       </div>
@@ -151,10 +151,38 @@ export function ComprehensionCheck({
   )
 }
 
-function Modal({ children }: { children: React.ReactNode }) {
+function Modal({ children, onClose }: { children: React.ReactNode; onClose?: () => void }) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && onClose) {
+        e.stopPropagation()
+        onClose()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-6 backdrop-blur-sm">
-      <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-700 dark:bg-slate-900">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 sm:p-6 backdrop-blur-sm"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && onClose) {
+          onClose()
+        }
+      }}
+    >
+      <div className="relative w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-700 dark:bg-slate-900">
+        {onClose && (
+          <button
+            onClick={onClose}
+            className="absolute right-4 top-4 rounded-md p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200 transition-colors"
+            title="Close (Esc)"
+            aria-label="Close"
+          >
+            <X size={15} />
+          </button>
+        )}
         {children}
       </div>
     </div>

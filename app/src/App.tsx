@@ -17,7 +17,7 @@ import { useReader } from './stores/useReader'
 import { useAudio } from './stores/useAudio'
 import { useAI } from './stores/useAI'
 import { useLibrary } from './stores/useLibrary'
-import { detectPlatform } from './lib/platform'
+import { detectPlatform, setWindowFullscreen } from './lib/platform'
 
 export default function App() {
   const route = useApp((s) => s.route)
@@ -40,11 +40,12 @@ export default function App() {
       const mod = e.ctrlKey || e.metaKey
       const { document: doc } = useReader.getState()
 
-      // Ctrl/Cmd+K — focus AI ask (toggles tutor panel in study)
+      // Ctrl/Cmd+K — toggle AI tutor side panel
       if (mod && e.key.toLowerCase() === 'k') {
         e.preventDefault()
         if (doc) {
-          useReader.getState().setPanel(true)
+          const cur = useReader.getState().panelOpen
+          useReader.getState().setPanel(!cur)
         } else {
           setRoute({ name: 'library' })
         }
@@ -70,6 +71,19 @@ export default function App() {
         useAudio.getState().toggle()
         return
       }
+      // F or F11 — toggle Fullscreen Focus Mode (when reading and not typing)
+      if ((e.key.toLowerCase() === 'f' && !mod && !e.altKey) || e.key === 'F11') {
+        const target = e.target as HTMLElement
+        if (target.tagName !== 'INPUT' && target.tagName !== 'TEXTAREA' && !target.isContentEditable) {
+          if (doc) {
+            e.preventDefault()
+            const next = !useReader.getState().distractionFree
+            useReader.getState().setDistraction(next)
+            void setWindowFullscreen(next)
+            return
+          }
+        }
+      }
       // Ctrl/Cmd+Arrow — page nav
       if (mod && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {
         if (!doc || !useReader.getState().pages.length) return
@@ -78,13 +92,40 @@ export default function App() {
         useReader.getState().setPage(cur + (e.key === 'ArrowRight' ? 1 : -1))
         return
       }
-      // Esc — exit distraction-free
-      if (e.key === 'Escape' && useReader.getState().distractionFree) {
+      // Esc — close open panels first, then exit fullscreen focus
+      if (e.key === 'Escape') {
+        const readerState = useReader.getState()
+        if (readerState.panelOpen) {
+          e.preventDefault()
+          readerState.setPanel(false)
+          return
+        }
+        if (readerState.outlineOpen) {
+          e.preventDefault()
+          readerState.setOutline(false)
+          return
+        }
+        if (readerState.distractionFree) {
+          e.preventDefault()
+          readerState.setDistraction(false)
+          void setWindowFullscreen(false)
+          return
+        }
+      }
+    }
+
+    const onFsChange = () => {
+      if (!document.fullscreenElement && useReader.getState().distractionFree) {
         useReader.getState().setDistraction(false)
       }
     }
+
     window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    document.addEventListener('fullscreenchange', onFsChange)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      document.removeEventListener('fullscreenchange', onFsChange)
+    }
   }, [setRoute])
 
   return (
