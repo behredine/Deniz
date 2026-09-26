@@ -20,10 +20,10 @@ import { TutorPanel } from '../components/ai/TutorPanel'
 import { getDocumentFile } from '../lib/readerFile'
 import {
   BookOpen, Brain, ChevronLeft, ChevronRight, FileText, ListChecks,
-  Maximize2, Minimize2, PanelRight, X,
+  Maximize2, Minimize2, PanelRight, X, Moon, Sun,
 } from 'lucide-react'
 import { clsx } from 'clsx'
-import { formatDuration } from '../lib/platform'
+import { formatDuration, setWindowFullscreen } from '../lib/platform'
 
 type VwBucket = 'compact' | 'medium' | 'wide'
 
@@ -40,13 +40,34 @@ export function StudyPage({ documentId }: { documentId: string }) {
   const app = useApp()
   const reader = useReader()
   const ai = useAI()
-  const { document, pages, currentPage, setPage, setDistraction, distractionFree } = reader
+  const { document, pages, currentPage, setPage, distractionFree } = reader
+  const panelOpen = useReader((s) => s.panelOpen)
+  const outlineOpen = useReader((s) => s.outlineOpen)
+  const setPanel = useReader((s) => s.setPanel)
+  const setOutline = useReader((s) => s.setOutline)
 
   const [fileUrl, setFileUrl] = useState<string | null>(null)
   const [selText, setSelText] = useState<string | null>(null)
   const [comprehension, setComprehension] = useState<Quiz | null>(null)
   const [checkSnoozed, setCheckSnoozed] = useState(false)
   const stayTimer = useRef<number | null>(null)
+
+  // Fullscreen Focus / Distraction-free state
+  const [fsOutlineOpen, setFsOutlineOpen] = useState(false)
+  const [fsTutorOpen, setFsTutorOpen] = useState(false)
+  const [fsTheme, setFsTheme] = useState<'ocean' | 'sepia' | 'light'>('ocean')
+
+  const toggleFullscreen = useCallback(async (forced?: boolean) => {
+    const next = forced !== undefined ? forced : !reader.distractionFree
+    reader.setDistraction(next)
+    if (next) {
+      setOutline(false)
+      setPanel(false)
+      setFsOutlineOpen(false)
+      setFsTutorOpen(false)
+    }
+    await setWindowFullscreen(next)
+  }, [reader, setOutline, setPanel])
 
   // Responsive drawer behavior: compressed by default, expands on big windows.
   const [vw, setVw] = useState(() => (typeof window !== 'undefined' ? window.innerWidth : 1440))
@@ -63,9 +84,12 @@ export function StudyPage({ documentId }: { documentId: string }) {
   useEffect(() => {
     if (bucketRef.current === bucket) return
     bucketRef.current = bucket
-    // Apply readable defaults; the toolbar buttons override these any time.
-    useReader.getState().setOutline(bucket !== 'compact')
-    useReader.getState().setPanel(bucket === 'wide')
+    // Only auto-collapse on small/compact screens so drawers don't block mobile reading.
+    // Never force-reopen drawers when the user intentionally closed them.
+    if (bucket === 'compact') {
+      useReader.getState().setOutline(false)
+      useReader.getState().setPanel(false)
+    }
   }, [bucket])
 
   useEffect(() => {
@@ -168,12 +192,12 @@ export function StudyPage({ documentId }: { documentId: string }) {
 
   const handleSelect = useCallback((text: string) => {
     setSelText(text)
-    reader.setPanel(true)
-  }, [reader])
+  }, [])
 
   const handleAskFromSelection = (text: string) => {
     if (!document || !ai.activeProvider) return
     setSelText(text)
+    useReader.getState().setPanel(true)
   }
 
   const fmt = document?.format ?? 'txt'
@@ -186,48 +210,222 @@ export function StudyPage({ documentId }: { documentId: string }) {
       <ReaderView
         isPdf={isPdf}
         fileUrl={fileUrl}
+        title={document.title}
         docFormat={fmt}
         pageNumber={currentPage}
         totalPages={pages.length}
         pageText={pages[currentPage - 1]?.text ?? ''}
         onSelect={handleSelect}
-        onAsk={(t) => handleAskFromSelection(t)}
+        onAsk={(t) => {
+          handleAskFromSelection(t)
+          setFsTutorOpen(true)
+        }}
         onNavigate={(p) => setPage(p)}
       />
     )
+
     return (
-      <div className="flex h-full w-full flex-col items-center bg-slate-50 dark:bg-slate-900">
-        <div className="flex w-full items-center justify-between px-6 py-3 text-[12px] text-slate-400">
-          <span>
-            {document.title} · {currentPage}
-          </span>
-          <div className="flex items-center gap-1">
-            <Button variant="ghost" size="icon" onClick={() => setDistraction(false)} title="Exit focus mode (Esc)">
-              <Minimize2 size={15} />
-            </Button>
-          </div>
+      <div
+        className={clsx(
+          'fixed inset-0 z-50 flex h-screen w-screen flex-col overflow-hidden select-text transition-colors duration-200',
+          fsTheme === 'sepia' && 'bg-[#fbf7ee] text-[#3c3328] dark:bg-[#191613] dark:text-[#e5dcce]',
+          fsTheme === 'light' && 'bg-[#f8fafc] text-slate-900',
+          fsTheme === 'ocean' && 'bg-[#06111f] text-slate-100',
+        )}
+      >
+        {/* Subtle Reading Progress Line along the top edge */}
+        <div className="fixed top-0 left-0 right-0 h-[2.5px] z-50 bg-slate-500/10">
+          <div
+            className="h-full bg-gradient-to-r from-cyan-400 via-sky-500 to-teal-400 transition-all duration-300"
+            style={{ width: `${pages.length ? (currentPage / pages.length) * 100 : 0}%` }}
+          />
         </div>
+
+        {/* Floating Zen Header */}
+        <header className="fixed top-3 left-1/2 -translate-x-1/2 z-40 flex items-center gap-1.5 sm:gap-2 rounded-full border border-slate-200/80 bg-white/92 px-3 py-1.5 shadow-xl shadow-slate-950/10 backdrop-blur-md transition-all dark:border-slate-800/80 dark:bg-[#071322]/92">
+          <div className="flex items-center gap-1.5 min-w-0 pr-1">
+            <BookOpen size={13} className="shrink-0 text-sky-500" />
+            <span className="max-w-[140px] sm:max-w-[220px] truncate text-[12px] font-semibold tracking-tight">
+              {document.title}
+            </span>
+            <span className="hidden md:inline text-slate-400 text-[11px] truncate max-w-[150px]">
+              · {reader.sections.find((s) => s.id === reader.currentSectionId)?.title ?? `p. ${currentPage}`}
+            </span>
+          </div>
+
+          <div className="h-3.5 w-px bg-slate-200 dark:bg-slate-700/80 mx-0.5" />
+
+          {/* Table of contents drawer toggle */}
+          <Button
+            variant={fsOutlineOpen ? 'primary' : 'ghost'}
+            size="icon"
+            className="h-7 w-7 rounded-full"
+            onClick={() => {
+              setFsOutlineOpen(!fsOutlineOpen)
+              setFsTutorOpen(false)
+            }}
+            title="Table of Contents"
+            aria-label="Table of Contents"
+          >
+            <ListChecks size={13} />
+          </Button>
+
+          {/* AI Tutor drawer toggle */}
+          <Button
+            variant={fsTutorOpen ? 'primary' : 'ghost'}
+            size="icon"
+            className="h-7 w-7 rounded-full"
+            onClick={() => {
+              setFsTutorOpen(!fsTutorOpen)
+              setFsOutlineOpen(false)
+            }}
+            title="AI Tutor (Ctrl+K)"
+            aria-label="AI Tutor"
+          >
+            <PanelRight size={13} />
+          </Button>
+
+          {/* Knowledge map jump */}
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-7 w-7 rounded-full"
+            onClick={() => {
+              void toggleFullscreen(false)
+              app.setRoute({ name: 'map', documentId: document.id })
+            }}
+            title="Knowledge Map (Ctrl+Shift+M)"
+            aria-label="Knowledge Map"
+          >
+            <Brain size={13} />
+          </Button>
+
+          <div className="h-3.5 w-px bg-slate-200 dark:bg-slate-700/80 mx-0.5" />
+
+          {/* Eye-care Theme toggle */}
+          <button
+            onClick={() => {
+              const next = fsTheme === 'ocean' ? 'sepia' : fsTheme === 'sepia' ? 'light' : 'ocean'
+              setFsTheme(next)
+            }}
+            className="flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800 transition-colors"
+            title="Theme (Ocean / Warm Sepia / Light)"
+          >
+            {fsTheme === 'ocean' ? (
+              <Moon size={12} className="text-sky-400" />
+            ) : fsTheme === 'sepia' ? (
+              <Sun size={12} className="text-amber-500" />
+            ) : (
+              <Sun size={12} className="text-slate-600" />
+            )}
+            <span className="capitalize hidden sm:inline">{fsTheme}</span>
+          </button>
+
+          {/* Exit Fullscreen button */}
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => void toggleFullscreen(false)}
+            className="h-7 rounded-full gap-1 px-2.5 text-[11px] font-medium shadow-sm hover:border-sky-400/50"
+            title="Exit Fullscreen Focus (Esc or F)"
+          >
+            <Minimize2 size={12} />
+            <span>Exit</span>
+            <kbd className="hidden sm:inline font-mono text-[9px] text-slate-400 ml-0.5">Esc</kbd>
+          </Button>
+        </header>
+
+        {/* Reading Canvas */}
         {isPdf && fileUrl ? (
-          <div className="flex min-h-0 w-full flex-1 flex-col">{readerEl}</div>
+          <div className="flex min-h-0 w-full flex-1 flex-col pt-12">
+            {readerEl}
+          </div>
         ) : (
-          <>
-            <div className="flex max-w-[68ch] flex-1 flex-col items-center gap-6 overflow-y-auto px-8 py-4">
+          <div className="reader-scroll flex min-h-0 flex-1 justify-center overflow-y-auto px-6 pt-16 pb-20">
+            <div
+              className="w-full min-w-0"
+              style={{ maxWidth: Math.max(app.settings.reader_width * 12, 540) }}
+            >
               {readerEl}
+              <div className="h-16" />
             </div>
-            <div className="flex items-center gap-2 pb-5 text-[11px] text-slate-400">
-              <Button variant="ghost" size="icon" onClick={() => setPage(currentPage - 1)} aria-label="Previous page">
-                <ChevronLeft size={15} />
-              </Button>
-              <span>
-                {currentPage} / {pages.length}
-              </span>
-              <Button variant="ghost" size="icon" onClick={() => setPage(currentPage + 1)} aria-label="Next page">
-                <ChevronRight size={15} />
-              </Button>
-              <Button variant="ghost" size="icon" onClick={() => app.setRoute({ name: 'map', documentId: document.id })}>
-                <Brain size={14} />
-              </Button>
-            </div>
+          </div>
+        )}
+
+        {/* Floating Bottom Page Nav Bar */}
+        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 flex items-center gap-1.5 rounded-full border border-slate-200/80 bg-white/92 px-3 py-1 shadow-lg shadow-slate-950/10 backdrop-blur-md dark:border-slate-800/80 dark:bg-[#071322]/92">
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={() => setPage(currentPage - 1)}
+            disabled={currentPage <= 1}
+            className="h-6 w-6 rounded-full"
+            aria-label="Previous page"
+          >
+            <ChevronLeft size={13} />
+          </Button>
+          <div className="flex items-center gap-1 px-1 font-mono text-[11.5px] font-medium text-slate-600 dark:text-slate-300">
+            <input
+              value={currentPage}
+              onChange={(e) => {
+                const v = parseInt(e.target.value)
+                if (!Number.isNaN(v)) setPage(v)
+              }}
+              className="w-10 rounded border border-slate-200/80 bg-transparent px-1 py-0.5 text-center text-[11px] dark:border-slate-700"
+              aria-label="Page number"
+            />
+            <span className="text-slate-400">/ {pages.length}</span>
+          </div>
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={() => setPage(currentPage + 1)}
+            disabled={currentPage >= pages.length}
+            className="h-6 w-6 rounded-full"
+            aria-label="Next page"
+          >
+            <ChevronRight size={13} />
+          </Button>
+        </div>
+
+        {/* Fullscreen Outline Overlay Drawer */}
+        {fsOutlineOpen && (
+          <>
+            <div
+              className="fixed inset-0 z-40 bg-slate-950/40 backdrop-blur-[2px]"
+              onClick={() => setFsOutlineOpen(false)}
+            />
+            <aside className="fixed left-0 top-0 bottom-0 z-50 flex w-72 max-w-[85vw] flex-col overflow-hidden border-r border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900 animate-in slide-in-from-left duration-200">
+              <div className="flex h-11 shrink-0 items-center justify-between border-b border-slate-100 px-3.5 dark:border-slate-800">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Outline</span>
+                <Button variant="ghost" size="icon" onClick={() => setFsOutlineOpen(false)} title="Close outline">
+                  <X size={14} />
+                </Button>
+              </div>
+              <div className="min-h-0 flex-1 overflow-hidden">
+                <Outline
+                  documentId={document.id}
+                  currentSectionId={reader.currentSectionId}
+                  onNavigate={(secId) => {
+                    reader.gotoSection(secId)
+                    setFsOutlineOpen(false)
+                  }}
+                />
+              </div>
+            </aside>
+          </>
+        )}
+
+        {/* Fullscreen AI Tutor Overlay Drawer */}
+        {fsTutorOpen && (
+          <>
+            <div
+              className="fixed inset-0 z-40 bg-slate-950/40 backdrop-blur-[2px]"
+              onClick={() => setFsTutorOpen(false)}
+            />
+            <aside className="fixed right-0 top-0 bottom-0 z-50 flex w-[380px] max-w-[90vw] flex-col overflow-hidden border-l border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900 animate-in slide-in-from-right duration-200">
+              <TutorPanel onClose={() => setFsTutorOpen(false)} />
+            </aside>
           </>
         )}
       </div>
@@ -241,9 +439,12 @@ export function StudyPage({ documentId }: { documentId: string }) {
         <Button
           variant="ghost"
           size="icon"
-          onClick={() => reader.setOutline(!reader.outlineOpen)}
+          onClick={() => setOutline(!outlineOpen)}
           title="Toggle outline"
-          className={clsx(reader.outlineOpen && 'text-sky-600 dark:text-sky-400')}
+          aria-label="Toggle document outline"
+          aria-expanded={outlineOpen}
+          aria-controls="study-outline-panel"
+          className={clsx(outlineOpen && 'text-sky-600 dark:text-sky-400')}
         >
           <ListChecks size={14} />
         </Button>
@@ -251,19 +452,20 @@ export function StudyPage({ documentId }: { documentId: string }) {
         <div className="flex min-w-0 items-center gap-2 px-1">
           <BookOpen size={12} className="shrink-0 text-slate-400" />
           <span className="truncate text-[13px] font-medium">{document.title}</span>
-          <span className="hidden truncate text-[11px] text-slate-400 sm:inline">
-            · {reader.sections.find((s) => s.id === reader.currentSectionId)?.title ?? ''}
-          </span>
         </div>
+
+        <div id="study-reader-tools" className="ml-2 flex min-w-0 max-w-[min(62vw,760px)] items-center overflow-x-auto" />
 
         <div className="ml-auto flex items-center gap-1">
           <Button
-            variant={distractionFree ? 'primary' : 'ghost'}
+            variant="ghost"
             size="icon"
-            onClick={() => setDistraction(!distractionFree)}
-            title="Focus mode"
+            onClick={() => void toggleFullscreen(true)}
+            title="Fullscreen Focus Mode (F)"
+            aria-label="Fullscreen Focus Mode"
+            className="text-slate-600 hover:text-sky-600 dark:text-slate-400 dark:hover:text-sky-400"
           >
-            {distractionFree ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+            <Maximize2 size={14} />
           </Button>
           <Button variant="ghost" size="icon" onClick={() => app.setRoute({ name: 'quizzes', documentId: document.id })} title="Quick quiz">
             <ListChecks size={14} />
@@ -272,9 +474,9 @@ export function StudyPage({ documentId }: { documentId: string }) {
             <Brain size={14} />
           </Button>
           <Button
-            variant={reader.panelOpen ? 'primary' : 'ghost'}
+            variant={panelOpen ? 'primary' : 'ghost'}
             size="icon"
-            onClick={() => reader.setPanel(!reader.panelOpen)}
+            onClick={() => setPanel(!panelOpen)}
             title="AI tutor (Ctrl+K)"
           >
             <PanelRight size={14} />
@@ -283,7 +485,7 @@ export function StudyPage({ documentId }: { documentId: string }) {
       </div>
 
       {/* Reading area: full width; outline/tutor overlay on top */}
-      <div className="relative flex min-h-0 flex-1">
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
         <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-slate-50 dark:bg-slate-950">
           {/* Document area */}
           {isPdf && fileUrl ? (
@@ -292,6 +494,7 @@ export function StudyPage({ documentId }: { documentId: string }) {
                 <ReaderView
                   isPdf={isPdf}
                   fileUrl={fileUrl}
+                  title={document.title}
                   docFormat={fmt}
                   pageNumber={currentPage}
                   totalPages={pages.length}
@@ -304,7 +507,7 @@ export function StudyPage({ documentId }: { documentId: string }) {
             </div>
           ) : (
             <>
-              <div className="flex flex-1 justify-center overflow-y-auto overscroll-contain px-5 py-5 sm:px-8 sm:py-7">
+              <div className="reader-scroll flex flex-1 justify-center overflow-y-auto overscroll-contain px-5 py-5 sm:px-8 sm:py-7">
                 <div
                   className="w-full min-w-0"
                   style={{ maxWidth: Math.max(app.settings.reader_width * 12, 420) }}
@@ -312,6 +515,7 @@ export function StudyPage({ documentId }: { documentId: string }) {
                   <ReaderView
                     isPdf={isPdf}
                     fileUrl={fileUrl}
+                    title={document.title}
                     docFormat={fmt}
                     pageNumber={currentPage}
                     totalPages={pages.length}
@@ -364,28 +568,39 @@ export function StudyPage({ documentId }: { documentId: string }) {
           )}
         </main>
 
-        {/* Backdrop for drawers on small windows */}
-        {(compact && (reader.outlineOpen || reader.panelOpen)) && (
-          <div
-            className="absolute inset-0 z-20 bg-slate-900/30 backdrop-blur-[2px]"
-            onClick={() => {
-              reader.setOutline(false)
-              reader.setPanel(false)
-            }}
-          />
-        )}
-
-        {/* Outline drawer */}
-        <aside
+        {/* Backdrop for overlay drawers on compact/small windows or outline */}
+        <div
           className={clsx(
-            'absolute bottom-0 left-0 top-0 z-30 flex w-60 max-w-[80vw] flex-col overflow-hidden border-r border-slate-200 bg-white shadow-xl transition-transform duration-200 dark:border-slate-800 dark:bg-slate-900',
-            reader.outlineOpen ? 'translate-x-0' : '-translate-x-full',
+            'absolute inset-0 z-20 transition-opacity duration-250 ease-out',
+            outlineOpen || (compact && panelOpen)
+              ? 'pointer-events-auto opacity-100'
+              : 'pointer-events-none opacity-0',
+            compact
+              ? 'bg-slate-900/40 backdrop-blur-[2px]'
+              : 'cursor-pointer bg-slate-900/10 dark:bg-slate-950/20',
           )}
-          aria-hidden={!reader.outlineOpen}
+          onClick={() => {
+            setOutline(false)
+            if (compact) setPanel(false)
+          }}
+          title="Click to close open panel"
+          aria-hidden={!outlineOpen && !(compact && panelOpen)}
+        />
+
+        {/* Outline drawer: slides in from the left as an overlay */}
+        <aside
+          id="study-outline-panel"
+          className={clsx(
+            'absolute bottom-0 left-0 top-0 z-30 flex w-80 max-w-[85vw] flex-col overflow-hidden border-r border-slate-200/90 bg-white shadow-[8px_0_30px_rgba(15,23,42,0.12)] transition-[transform,opacity,box-shadow] duration-250 ease-out will-change-transform dark:border-slate-800/90 dark:bg-slate-900 dark:shadow-[8px_0_30px_rgba(0,0,0,0.28)]',
+            outlineOpen
+              ? 'translate-x-0 opacity-100 pointer-events-auto'
+              : '-translate-x-full opacity-0 pointer-events-none',
+          )}
+          aria-hidden={!outlineOpen}
         >
-          <div className="flex h-10 shrink-0 items-center justify-between border-b border-slate-100 px-3 dark:border-slate-800">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Outline</span>
-            <Button variant="ghost" size="icon" onClick={() => reader.setOutline(false)} title="Close outline">
+          <div className="flex h-12 shrink-0 items-center justify-between border-b border-slate-100 px-4 dark:border-slate-800">
+            <span className="text-xs font-semibold tracking-wide text-slate-600 dark:text-slate-300">Document outline</span>
+            <Button variant="ghost" size="icon" onClick={() => setOutline(false)} title="Close outline" aria-label="Close document outline">
               <X size={14} />
             </Button>
           </div>
@@ -393,20 +608,36 @@ export function StudyPage({ documentId }: { documentId: string }) {
             <Outline
               documentId={document.id}
               currentSectionId={reader.currentSectionId}
-              onNavigate={reader.gotoSection}
+              onNavigate={(secId) => {
+                reader.gotoSection(secId)
+                if (compact) setOutline(false)
+              }}
             />
           </div>
         </aside>
 
-        {/* Tutor panel drawer */}
+        {/* Tutor panel: On desktop it docks side-by-side without covering the document; on mobile/compact it overlays */}
         <aside
           className={clsx(
-            'absolute bottom-0 right-0 top-0 z-30 flex w-[360px] max-w-[88vw] flex-col overflow-hidden border-l border-slate-200 bg-white shadow-xl transition-transform duration-200 dark:border-slate-800 dark:bg-slate-900',
-            reader.panelOpen ? 'translate-x-0' : 'translate-x-full',
+            compact
+              ? clsx(
+                  'absolute bottom-0 right-0 top-0 z-30 flex w-[370px] max-w-[90vw] flex-col overflow-hidden border-l border-slate-200/90 bg-white shadow-2xl transition-all duration-200 dark:border-slate-800/90 dark:bg-slate-900',
+                  panelOpen
+                    ? 'translate-x-0 opacity-100 pointer-events-auto'
+                    : 'translate-x-full opacity-0 pointer-events-none invisible',
+                )
+              : clsx(
+                  'relative z-20 flex flex-col shrink-0 overflow-hidden border-l border-slate-200/90 bg-white dark:border-slate-800/90 dark:bg-slate-900 transition-all duration-200',
+                  panelOpen
+                    ? 'w-[370px] xl:w-[410px] opacity-100 pointer-events-auto'
+                    : 'w-0 border-l-0 opacity-0 pointer-events-none invisible',
+                ),
           )}
-          aria-hidden={!reader.panelOpen}
+          aria-hidden={!panelOpen}
         >
-          <TutorPanel onClose={() => reader.setPanel(false)} />
+          <div className="w-[370px] xl:w-[410px] h-full flex flex-col min-h-0">
+            <TutorPanel onClose={() => setPanel(false)} />
+          </div>
         </aside>
       </div>
 
@@ -430,6 +661,7 @@ export function StudyPage({ documentId }: { documentId: string }) {
 function ReaderView({
   isPdf,
   fileUrl,
+  title: _title,
   docFormat,
   pageNumber,
   totalPages,
@@ -440,6 +672,7 @@ function ReaderView({
 }: {
   isPdf: boolean
   fileUrl: string | null
+  title: string
   docFormat: string
   pageNumber: number
   totalPages: number
