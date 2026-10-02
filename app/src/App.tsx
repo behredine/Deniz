@@ -148,11 +148,11 @@ export default function App() {
       <ErrorBoundary>
         {route.name === 'home' && <HomePage />}
         {route.name === 'library' && <LibraryPage />}
-        {route.name === 'study' && <StudyPage documentId={route.documentId} />}
+        {route.name === 'study' && <StudyPage key={route.documentId} documentId={route.documentId} />}
         {route.name === 'map' && <SmartContentsPage documentId={route.documentId} />}
         {route.name === 'quizzes' && <QuizzesPage documentId={route.documentId} />}
         {route.name === 'progress' && <ProgressPage />}
-        {route.name === 'notebooks' && <NotebooksPage />}
+        {route.name === 'notebooks' && <NotebooksPage documentId={route.documentId} />}
         {route.name === 'audio' && <AudioPage />}
         {route.name === 'settings' && <SettingsPage />}
       </ErrorBoundary>

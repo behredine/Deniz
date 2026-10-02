@@ -18,6 +18,7 @@ import { PdfView } from '../components/reader/PdfView'
 import { TextView } from '../components/reader/TextView'
 import { ComprehensionCheck } from '../components/reader/ComprehensionCheck'
 import { TutorPanel } from '../components/ai/TutorPanel'
+import { AskDenizFloatingButton } from '../components/reader/AskDenizFloatingButton'
 import { getDocumentFile } from '../lib/readerFile'
 import {
   BookOpen, Brain, ChevronLeft, ChevronRight, FileText, ListChecks,
@@ -95,6 +96,9 @@ export function StudyPage({ documentId }: { documentId: string }) {
 
   useEffect(() => {
     if (!documentId) return
+    if (useReader.getState().document?.id !== documentId) {
+      useReader.getState().closeDocument()
+    }
     void (async () => {
       try {
         const { queryOne } = await import('../lib/db')
@@ -195,11 +199,14 @@ export function StudyPage({ documentId }: { documentId: string }) {
     setSelText(text)
   }, [])
 
-  const handleAskFromSelection = (text: string) => {
-    if (!document || !ai.activeProvider) return
+  const handleAskFromSelection = useCallback((text: string) => {
+    if (!document) return
     setSelText(text)
-    useReader.getState().setPanel(true)
-  }
+    useReader.getState().askDeniz(text)
+    if (distractionFree) {
+      setFsTutorOpen(true)
+    }
+  }, [document, distractionFree])
 
   const fmt = document?.format ?? 'txt'
   const compact = bucket === 'compact'
@@ -430,6 +437,7 @@ export function StudyPage({ documentId }: { documentId: string }) {
             </aside>
           </>
         )}
+        <AskDenizFloatingButton onAsk={handleAskFromSelection} />
       </div>
     )
   }
@@ -629,6 +637,8 @@ export function StudyPage({ documentId }: { documentId: string }) {
           onAnswered={() => setComprehension(null)}
         />
       )}
+
+      <AskDenizFloatingButton onAsk={handleAskFromSelection} />
     </div>
   )
 }

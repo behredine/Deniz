@@ -286,8 +286,36 @@ export function validateChapterDetect(input: unknown): ValidatedJson & { data?: 
 }
 
 // ── Chat / explanation (free-form; no strict schema) ───────────
-export function sanitizeChatOutput(text: string): string {
-  return typeof text === 'string' ? text.trim().slice(0, 20000) : ''
+export function sanitizeChatOutput(text: string, options?: { isFollowUp?: boolean }): string {
+  if (typeof text !== 'string') return ''
+  let cleaned = text.trim()
+
+  // Always strip robotic self-identifying prefixes like "Hi, I am Deniz..." or "Hello! I'm Deniz, your AI tutor..."
+  cleaned = cleaned.replace(
+    /^(?:(?:Hello|Hi|Hey|Greetings|Welcome back)[!,\s]*(?:there)?[!,\s]*)?(?:I['’]m|I am)\s+Deniz(?:,?\s*(?:an?|your)\s+(?:[\w-]+\s+)*(?:tutor|assistant|guide|companion))?[.!,\s\n-]*/i,
+    '',
+  )
+
+  if (options?.isFollowUp) {
+    // On follow-up responses, also strip standalone greetings and pleasantry filler
+    cleaned = cleaned.replace(
+      /^(?:Hello|Hi|Hey|Greetings|Welcome back)[!,\s]*(?:there)?[!.,\s\n-]+/i,
+      '',
+    )
+    cleaned = cleaned.replace(
+      /^(?:(?:Sure|Certainly|Of course)[!,\s]*(?:I(?:'d| would| can) be happy to help(?: with that)?)?[!.,\s\n-]+|Great question[!.,\s\n-]+)/i,
+      '',
+    )
+  }
+
+  // Clean up any remaining leading punctuation like stray commas, colons, or dashes
+  cleaned = cleaned.replace(/^[,:;\s-]+/, '')
+  if (cleaned.length > 0 && /^[a-z]/.test(cleaned)) {
+    cleaned = cleaned.charAt(0).toUpperCase() + cleaned.slice(1)
+  }
+
+  const result = cleaned || text.trim()
+  return result.slice(0, 20000)
 }
 
 export function extractJsonBlock(text: string): unknown {
@@ -316,4 +344,125 @@ export function extractJsonBlock(text: string): unknown {
     }
   }
   return null
+}
+
+export interface NoteGenOutput {
+  title: string
+  content: string
+  tags?: string[]
+  key_takeaway?: string
+}
+
+export function validateNoteGen(input: unknown, rawTextFallback?: string): { valid: boolean; data: NoteGenOutput } {
+  if (isObject(input) && typeof input.title === 'string' && typeof input.content === 'string') {
+    const title = input.title.trim()
+    const content = input.content.trim()
+    const tags = Array.isArray(input.tags)
+      ? (input.tags.filter((t): t is string => typeof t === 'string' && !!t.trim()))
+      : undefined
+    const key_takeaway = typeof input.key_takeaway === 'string' ? input.key_takeaway.trim() : undefined
+    if (title && content) {
+      return { valid: true, data: { title, content, tags, key_takeaway } }
+    }
+  }
+
+  // Fallback for markdown-formatted response:
+  const text = rawTextFallback || (typeof input === 'string' ? input : '')
+  if (text.trim()) {
+    const lines = text.trim().split('\n')
+    let title = 'Study Note'
+    let content = text.trim()
+    const firstLine = lines[0].trim()
+    const headingMatch = firstLine.match(/^#+\s*(.+)$/) || firstLine.match(/^\*\*(.+?)\*\*$/)
+    if (headingMatch && headingMatch[1].trim()) {
+      title = headingMatch[1].trim()
+      content = lines.slice(1).join('\n').trim() || title
+    }
+    return {
+      valid: true,
+      data: {
+        title,
+        content,
+      },
+    }
+  }
+
+  return {
+    valid: false,
+    data: { title: 'Untitled Note', content: 'No note content generated.' },
+  }
+}
+
+export function validateNotebookCompile(input: unknown): {
+  valid: boolean
+  data?: {
+    title: string
+    subtitle?: string
+    key_themes?: string[]
+    chapters: {
+      title: string
+      summary?: string
+      sections: {
+        title: string
+        content: string
+        takeaway?: string
+        source_pages?: number[]
+      }[]
+    }[]
+  }
+} {
+  if (!isObject(input)) return { valid: false }
+  const title = typeof input.title === 'string' ? input.title.trim() : 'Study Notebook'
+  const subtitle = typeof input.subtitle === 'string' ? input.subtitle.trim() : undefined
+  const key_themes = Array.isArray(input.key_themes)
+    ? input.key_themes.filter((t): t is string => typeof t === 'string' && !!t.trim())
+    : undefined
+
+  const rawChapters = Array.isArray(input.chapters) ? input.chapters : []
+  const chapters: {
+    title: string
+    summary?: string
+    sections: {
+      title: string
+      content: string
+      takeaway?: string
+      source_pages?: number[]
+    }[]
+  }[] = []
+
+  for (const rc of rawChapters) {
+    if (!isObject(rc)) continue
+    const chTitle = typeof rc.title === 'string' ? rc.title.trim() : 'Chapter'
+    const chSummary = typeof rc.summary === 'string' ? rc.summary.trim() : undefined
+    const rawSections = Array.isArray(rc.sections) ? rc.sections : []
+    const sections: {
+      title: string
+      content: string
+      takeaway?: string
+      source_pages?: number[]
+    }[] = []
+
+    for (const rs of rawSections) {
+      if (!isObject(rs)) continue
+      const sTitle = typeof rs.title === 'string' ? rs.title.trim() : 'Topic'
+      const sContent = typeof rs.content === 'string' ? rs.content.trim() : ''
+      const sTakeaway = typeof rs.takeaway === 'string' ? rs.takeaway.trim() : undefined
+      const source_pages = Array.isArray(rs.source_pages)
+        ? rs.source_pages.filter((p): p is number => typeof p === 'number')
+        : undefined
+
+      if (sContent) {
+        sections.push({ title: sTitle, content: sContent, takeaway: sTakeaway, source_pages })
+      }
+    }
+
+    if (sections.length > 0) {
+      chapters.push({ title: chTitle, summary: chSummary, sections })
+    }
+  }
+
+  return {
+    valid: chapters.length > 0,
+    data: chapters.length > 0 ? { title, subtitle, key_themes, chapters } : undefined,
+  }
 }

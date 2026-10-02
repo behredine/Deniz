@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import { Check, Copy } from 'lucide-react'
 import clsx from 'clsx'
+import katex from 'katex'
 
 interface FormattedMessageProps {
   content: string
@@ -14,6 +15,7 @@ type InlineToken =
   | { type: 'bolditalic'; content: string }
   | { type: 'code'; content: string }
   | { type: 'link'; text: string; url: string }
+  | { type: 'math'; math: string; display?: boolean }
 
 type BlockToken =
   | { type: 'heading'; level: number; text: string }
@@ -22,6 +24,7 @@ type BlockToken =
   | { type: 'ol'; items: { num: string; text: string }[] }
   | { type: 'blockquote'; text: string }
   | { type: 'codeblock'; lang: string; code: string }
+  | { type: 'math'; math: string }
   | { type: 'hr' }
 
 export const FormattedMessage: React.FC<FormattedMessageProps> = ({ content, className }) => {
@@ -36,12 +39,64 @@ export const FormattedMessage: React.FC<FormattedMessageProps> = ({ content, cla
   )
 }
 
+export function MathView({
+  math,
+  display = false,
+  className,
+}: {
+  math: string
+  display?: boolean
+  className?: string
+}) {
+  const html = React.useMemo(() => {
+    try {
+      return katex.renderToString(math.trim(), {
+        displayMode: display,
+        throwOnError: false,
+        strict: false,
+      })
+    } catch (e) {
+      console.warn('KaTeX render error:', e)
+      return null
+    }
+  }, [math, display])
+
+  if (!html) {
+    return (
+      <span className="font-mono text-[11px] text-amber-600 dark:text-amber-400">
+        {display ? `$$${math}$$` : `$${math}$`}
+      </span>
+    )
+  }
+
+  if (display) {
+    return (
+      <div
+        className={clsx(
+          'my-3 overflow-x-auto py-2.5 px-4 text-center rounded-xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200/60 dark:border-slate-800/60 text-slate-900 dark:text-slate-100 shadow-2xs text-[13.5px] leading-normal',
+          className,
+        )}
+        dangerouslySetInnerHTML={{ __html: html }}
+      />
+    )
+  }
+
+  return (
+    <span
+      className={clsx('inline-block px-1 align-baseline text-slate-900 dark:text-slate-100', className)}
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
+  )
+}
+
 function parseBlocks(markdown: string): BlockToken[] {
   const lines = markdown.replace(/\r\n/g, '\n').split('\n')
   const blocks: BlockToken[] = []
   let inCodeBlock = false
   let codeLang = ''
   let codeLines: string[] = []
+  let inMathBlock = false
+  let mathLines: string[] = []
   let currentList: { type: 'ul'; items: string[] } | { type: 'ol'; items: { num: string; text: string }[] } | null = null
 
   function flushList() {
@@ -64,7 +119,12 @@ function parseBlocks(markdown: string): BlockToken[] {
         codeLines = []
       } else {
         inCodeBlock = false
-        blocks.push({ type: 'codeblock', lang: codeLang, code: codeLines.join('\n') })
+        const lowerLang = codeLang.toLowerCase()
+        if (lowerLang === 'math' || lowerLang === 'latex') {
+          blocks.push({ type: 'math', math: codeLines.join('\n').trim() })
+        } else {
+          blocks.push({ type: 'codeblock', lang: codeLang, code: codeLines.join('\n') })
+        }
         codeLines = []
       }
       continue
@@ -72,6 +132,44 @@ function parseBlocks(markdown: string): BlockToken[] {
 
     if (inCodeBlock) {
       codeLines.push(line)
+      continue
+    }
+
+    // Display math multiline delimiter: $$ or \[
+    if (trimmed === '$$' || trimmed === '\\[') {
+      flushList()
+      if (inMathBlock) {
+        inMathBlock = false
+        blocks.push({ type: 'math', math: mathLines.join('\n').trim() })
+        mathLines = []
+      } else {
+        inMathBlock = true
+        mathLines = []
+      }
+      continue
+    }
+
+    if (inMathBlock) {
+      if (trimmed === '$$' || trimmed === '\\]') {
+        inMathBlock = false
+        blocks.push({ type: 'math', math: mathLines.join('\n').trim() })
+        mathLines = []
+      } else {
+        mathLines.push(line)
+      }
+      continue
+    }
+
+    // Standalone single-line display math: $$...$$ or \[...\]
+    if (
+      (trimmed.startsWith('$$') && trimmed.endsWith('$$') && trimmed.length >= 4) ||
+      (trimmed.startsWith('\\[') && trimmed.endsWith('\\]') && trimmed.length >= 4)
+    ) {
+      flushList()
+      const mathContent = trimmed.startsWith('$$')
+        ? trimmed.slice(2, -2).trim()
+        : trimmed.slice(2, -2).trim()
+      blocks.push({ type: 'math', math: mathContent })
       continue
     }
 
@@ -137,18 +235,56 @@ function parseBlocks(markdown: string): BlockToken[] {
     blocks.push({ type: 'paragraph', text: trimmed })
   }
 
+  // Flush remaining math block if unclosed
+  if (inMathBlock && mathLines.length > 0) {
+    blocks.push({ type: 'math', math: mathLines.join('\n').trim() })
+  }
+
   flushList()
   return blocks
 }
 
+function cleanMath(m: string): string {
+  return m.replace(/\*\*/g, '').replace(/__/g, '').trim()
+}
+
+// Check whether content inside single dollar signs $...$ is genuine mathematical notation
+// rather than currency or accidental prose matching
+function isLikelyMath(text: string): boolean {
+  const trimmed = cleanMath(text)
+  if (!trimmed) return false
+  // Contains LaTeX backslash command (e.g. \frac, \sqrt, \alpha, \sum)
+  if (/\\([a-zA-Z]+|[{}])/.test(trimmed)) return true
+  // Contains common math operators / symbols: =, +, -, ^, _, *, /, <, >, \pm, etc.
+  if (/[\^_{}=+*<>/~|]/.test(trimmed)) return true
+  // Contains parentheses/brackets with variables (e.g. f(x), P(A|B), [0, 1])
+  if (/[([{][^()[\]{}]+[)\]}]/.test(trimmed)) return true
+  // Variables or comma-separated lists of variables (e.g. $Q, K, V$ or $x, y$)
+  if (/^[a-zA-Z0-9., ]+$/.test(trimmed)) {
+    // If it's pure numbers, it's likely currency (e.g. $100 or $5.50)
+    if (/^\d+(\.\d+)?$/.test(trimmed)) return false
+    return true
+  }
+  // If it has multiple normal English words without math symbols, reject as prose
+  if (/\b(and|or|the|is|are|with|for|to|in|of)\b/i.test(trimmed)) {
+    return false
+  }
+  return true
+}
+
 function parseInline(text: string): InlineToken[] {
   // Regex to match inline tokens in priority order:
-  // 1: `code`
-  // 2: ***bolditalic*** or ___bolditalic___
-  // 3: **bold** or __bold__
-  // 4: *italic* or _italic_
-  // 5: [link](url)
-  const regex = /(`[^`]+`|\*\*\*[^*\n]+?\*\*\*|___[^_\n]+?___|\*\*[^*\n]+?\*\*|__[^_\n]+?__|\*[^*\n]+?\*|_[^_\n]+?_|\[([^\]]+)\]\(([^)]+)\))/g
+  // 1: $$display math$$
+  // 2: \[display math\]
+  // 3: \(inline math\)
+  // 4: $inline math$
+  // 5: `code`
+  // 6: ***bolditalic*** or ___bolditalic___
+  // 7: **bold** or __bold__
+  // 8: *italic* or _italic_
+  // 9: [link](url)
+  const regex =
+    /(\$\$[^$]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$(?!\s)([^$\n]+?)(?<!\s)\$|`[^`]+`|\*\*\*[^*\n]+?\*\*\*|___[^_\n]+?___|\*\*[^*\n]+?\*\*|__[^_\n]+?__|\*[^*\n]+?\*|_[^_\n]+?_|\[([^\]]+)\]\(([^)]+)\))/g
 
   const tokens: InlineToken[] = []
   let lastIdx = 0
@@ -159,7 +295,21 @@ function parseInline(text: string): InlineToken[] {
       tokens.push({ type: 'text', content: text.slice(lastIdx, match.index) })
     }
     const raw = match[0]
-    if (raw.startsWith('`') && raw.endsWith('`')) {
+
+    if (raw.startsWith('$$') && raw.endsWith('$$') && raw.length >= 4) {
+      tokens.push({ type: 'math', math: cleanMath(raw.slice(2, -2)), display: true })
+    } else if (raw.startsWith('\\[') && raw.endsWith('\\]')) {
+      tokens.push({ type: 'math', math: cleanMath(raw.slice(2, -2)), display: true })
+    } else if (raw.startsWith('\\(') && raw.endsWith('\\)')) {
+      tokens.push({ type: 'math', math: cleanMath(raw.slice(2, -2)), display: false })
+    } else if (raw.startsWith('$') && raw.endsWith('$') && raw.length >= 2) {
+      const inner = raw.slice(1, -1).trim()
+      if (isLikelyMath(inner)) {
+        tokens.push({ type: 'math', math: cleanMath(inner), display: false })
+      } else {
+        tokens.push({ type: 'text', content: raw })
+      }
+    } else if (raw.startsWith('`') && raw.endsWith('`')) {
       tokens.push({ type: 'code', content: raw.slice(1, -1) })
     } else if ((raw.startsWith('***') && raw.endsWith('***')) || (raw.startsWith('___') && raw.endsWith('___'))) {
       tokens.push({ type: 'bolditalic', content: raw.slice(3, -3) })
@@ -171,6 +321,7 @@ function parseInline(text: string): InlineToken[] {
       const mid = raw.indexOf('](')
       tokens.push({ type: 'link', text: raw.slice(1, mid), url: raw.slice(mid + 2, -1) })
     }
+
     lastIdx = regex.lastIndex
   }
 
@@ -181,29 +332,31 @@ function parseInline(text: string): InlineToken[] {
   return tokens
 }
 
-function InlineRenderer({ text }: { text: string }) {
+function InlineRenderer({ text, depth = 0 }: { text: string; depth?: number }) {
   const tokens = React.useMemo(() => parseInline(text), [text])
 
   return (
     <>
       {tokens.map((token, i) => {
         switch (token.type) {
+          case 'math':
+            return <MathView key={i} math={token.math} display={token.display} />
           case 'bold':
             return (
               <strong key={i} className="font-semibold text-slate-900 dark:text-slate-100">
-                {token.content}
+                {depth < 3 ? <InlineRenderer text={token.content} depth={depth + 1} /> : token.content}
               </strong>
             )
           case 'italic':
             return (
               <em key={i} className="italic text-slate-800 dark:text-slate-200">
-                {token.content}
+                {depth < 3 ? <InlineRenderer text={token.content} depth={depth + 1} /> : token.content}
               </em>
             )
           case 'bolditalic':
             return (
               <strong key={i} className="font-semibold italic text-slate-900 dark:text-slate-100">
-                {token.content}
+                {depth < 3 ? <InlineRenderer text={token.content} depth={depth + 1} /> : token.content}
               </strong>
             )
           case 'code':
@@ -224,7 +377,7 @@ function InlineRenderer({ text }: { text: string }) {
                 rel="noreferrer"
                 className="text-teal-600 underline underline-offset-2 hover:text-teal-700 dark:text-teal-400 dark:hover:text-teal-300"
               >
-                {token.text}
+                {depth < 3 ? <InlineRenderer text={token.text} depth={depth + 1} /> : token.text}
               </a>
             )
           case 'text':
@@ -266,6 +419,9 @@ function BlockRenderer({ block }: { block: BlockToken }) {
           <InlineRenderer text={block.text} />
         </p>
       )
+
+    case 'math':
+      return <MathView math={block.math} display />
 
     case 'ul':
       return (

@@ -11,6 +11,7 @@ interface AIState {
   activeProvider: AIProvider | null
   conversations: Conversation[]
   activeConversationId: string | null
+  activeDocumentId: string | null
   messages: Message[]
   thinking: boolean
   contextChips: { selected: string[]; available: string[] }
@@ -19,8 +20,11 @@ interface AIState {
   saveProvider: (p: Omit<AIProvider, 'id'> & { id?: string }) => Promise<void>
   deleteProvider: (id: string) => Promise<void>
   activateProvider: (id: string) => Promise<void>
-  loadConversations: () => Promise<void>
-  openConversation: (id: string | null) => Promise<void>
+  loadConversations: (documentId?: string) => Promise<void>
+  openConversation: (id: string | null, documentId?: string, title?: string) => Promise<void>
+  openBookConversation: (documentId: string, title?: string) => Promise<void>
+  startNewBookConversation: (documentId: string, title?: string) => Promise<void>
+  resetActiveConversation: () => void
   addMessage: (m: Omit<Message, 'id' | 'created_at'>) => Promise<void>
 }
 
@@ -29,6 +33,7 @@ export const useAI = create<AIState>((set, get) => ({
   activeProvider: null,
   conversations: [],
   activeConversationId: null,
+  activeDocumentId: null,
   messages: [],
   thinking: false,
   contextChips: { selected: [], available: [] },
@@ -75,28 +80,124 @@ export const useAI = create<AIState>((set, get) => ({
     await get().loadProviders()
   },
 
-  loadConversations: async () => {
-    const convos = await queryAll<Conversation>('SELECT * FROM conversations ORDER BY updated_at DESC')
+  loadConversations: async (documentId?: string) => {
+    const convos = documentId
+      ? await queryAll<Conversation>(
+          'SELECT * FROM conversations WHERE document_id = ?1 ORDER BY updated_at DESC',
+          [documentId],
+        )
+      : await queryAll<Conversation>('SELECT * FROM conversations ORDER BY updated_at DESC')
     set({ conversations: convos })
   },
 
-  openConversation: async (id) => {
+  openConversation: async (id, documentId, title) => {
     if (id) {
+      const conv = await queryAll<Conversation>('SELECT * FROM conversations WHERE id = ?1', [id])
+      const docId = documentId ?? conv[0]?.document_id ?? null
       const messages = await queryAll<Message>(
-        'SELECT * FROM messages WHERE conversation_id = ?1 ORDER BY created_at',
+        'SELECT * FROM messages WHERE conversation_id = ?1 ORDER BY created_at ASC',
         [id],
       )
-      set({ activeConversationId: id, messages })
+      set({ activeConversationId: id, activeDocumentId: docId, messages })
+      if (docId) {
+        await get().loadConversations(docId)
+      }
+    } else if (documentId) {
+      await get().openBookConversation(documentId, title)
     } else {
       const convId = crypto.randomUUID()
       const now = new Date().toISOString()
       await exec(
-        'INSERT INTO conversations (id, title, created_at, updated_at) VALUES (?,?,?,?)',
-        [convId, 'New discussion', now, now],
+        'INSERT INTO conversations (id, document_id, title, created_at, updated_at) VALUES (?,?,?,?,?)',
+        [convId, null, 'General discussion', now, now],
       )
-      set({ activeConversationId: convId, messages: [] })
+      set({ activeConversationId: convId, activeDocumentId: null, messages: [] })
       await get().loadConversations()
     }
+  },
+
+  openBookConversation: async (documentId: string, title?: string) => {
+    const currentActiveDoc = get().activeDocumentId
+    const currentConvId = get().activeConversationId
+    if (currentActiveDoc === documentId && currentConvId) {
+      return
+    }
+
+    // Immediately isolate state so previous book's chat doesn't linger for even 1 frame
+    if (currentActiveDoc !== documentId) {
+      set({
+        activeDocumentId: documentId,
+        activeConversationId: null,
+        messages: [],
+      })
+    }
+
+    // 1. Check local SQLite for any existing discussion for this specific book
+    const convs = await queryAll<Conversation>(
+      'SELECT * FROM conversations WHERE document_id = ?1 ORDER BY updated_at DESC LIMIT 1',
+      [documentId],
+    )
+
+    // Guard against race conditions if user switched documents while query was running
+    if (get().activeDocumentId !== documentId) {
+      return
+    }
+
+    if (convs.length > 0 && convs[0].id) {
+      const conv = convs[0]
+      const messages = await queryAll<Message>(
+        'SELECT * FROM messages WHERE conversation_id = ?1 ORDER BY created_at ASC',
+        [conv.id],
+      )
+      if (get().activeDocumentId === documentId) {
+        set({
+          activeDocumentId: documentId,
+          activeConversationId: conv.id,
+          messages,
+        })
+      }
+    } else {
+      // 2. First time opening this book: create a fresh, dedicated discussion in local SQLite
+      const convId = crypto.randomUUID()
+      const now = new Date().toISOString()
+      const convTitle = title ? `Chat · ${title}` : 'Book Discussion'
+      await exec(
+        'INSERT INTO conversations (id, document_id, title, created_at, updated_at) VALUES (?,?,?,?,?)',
+        [convId, documentId, convTitle, now, now],
+      )
+      if (get().activeDocumentId === documentId) {
+        set({
+          activeDocumentId: documentId,
+          activeConversationId: convId,
+          messages: [],
+        })
+      }
+    }
+    await get().loadConversations(documentId)
+  },
+
+  startNewBookConversation: async (documentId: string, title?: string) => {
+    const convId = crypto.randomUUID()
+    const now = new Date().toISOString()
+    const convTitle = title ? `Chat · ${title}` : 'Book Discussion'
+    await exec(
+      'INSERT INTO conversations (id, document_id, title, created_at, updated_at) VALUES (?,?,?,?,?)',
+      [convId, documentId, convTitle, now, now],
+    )
+    set({
+      activeDocumentId: documentId,
+      activeConversationId: convId,
+      messages: [],
+    })
+    await get().loadConversations(documentId)
+  },
+
+  resetActiveConversation: () => {
+    set({
+      activeDocumentId: null,
+      activeConversationId: null,
+      messages: [],
+    })
   },
 
   addMessage: async (m) => {

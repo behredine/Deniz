@@ -255,6 +255,8 @@ export type AIOperation =
   | 'chapter_detect'
   | 'comprehension'
   | 'notebook'
+  | 'note_gen'
+  | 'notebook_compile'
   | 'classify'
 
 export interface DetectedSubtopic {
@@ -292,4 +294,45 @@ export interface LearningEvidence {
   value?: number
   detail?: string
   created_at: string
+}
+
+export interface Note {
+  id: string
+  document_id: string
+  title: string
+  content: string
+  user_instruction?: string
+  selected_text?: string
+  page_number?: number
+  chapter_title?: string
+  tags?: string[]
+  order_index: number
+  created_at: string
+  updated_at: string
+}
+
+export interface CompiledSection {
+  title: string
+  content: string
+  source_notes?: string[]
+  source_pages?: number[]
+  takeaway?: string
+}
+
+export interface CompiledChapter {
+  title: string
+  summary?: string
+  sections: CompiledSection[]
+}
+
+export interface CompiledNotebook {
+  title: string
+  subtitle?: string
+  document_id: string
+  document_title: string
+  author?: string
+  generated_at: string
+  total_notes_compiled: number
+  chapters: CompiledChapter[]
+  key_themes?: string[]
 }

@@ -6,16 +6,19 @@ import type { AIContext } from '../../types'
 import { useAI } from '../../stores/useAI'
 import { useReader } from '../../stores/useReader'
 import { useApp } from '../../stores/useApp'
-import { askAI } from '../../lib/ai'
+import { askAI, generateStudyNote } from '../../lib/ai'
 import { retrieveContext } from '../../lib/retrieval'
+import { saveGeneratedNote } from '../../lib/notes'
+import { useNotes } from '../../stores/useNotes'
 import { Button } from '../ui/button'
-import { X, Send, Loader2, ChevronDown } from 'lucide-react'
+import { X, Send, Loader2, ChevronDown, RotateCcw, History, BookMarked, Check } from 'lucide-react'
 import { clsx } from 'clsx'
 import { WaterWaveMark } from '../ui/WaterWaveMark'
 import { FormattedMessage } from './FormattedMessage'
 
 const QUICK_ACTIONS = [
   'Explain this simply',
+  '/note summarize this',
   'Why is this true?',
   'Give me an example',
   "What is the author trying to say?",
@@ -26,20 +29,60 @@ export function TutorPanel({ onClose }: { onClose: () => void }) {
   const document = useReader((s) => s.document)
   const currentSectionId = useReader((s) => s.currentSectionId)
   const pageNumber = useReader((s) => s.currentPage)
-  const { activeProvider, messages, activeConversationId, addMessage, openConversation, thinking, setThinking } =
-    useTutorState()
+  const selectedTextForTutor = useReader((s) => s.selectedTextForTutor)
+  const focusTutorTrigger = useReader((s) => s.focusTutorTrigger)
+  const setSelectedTextForTutor = useReader((s) => s.setSelectedTextForTutor)
+  const {
+    activeProvider,
+    messages,
+    conversations,
+    activeConversationId,
+    activeDocumentId,
+    addMessage,
+    openConversation,
+    openBookConversation,
+    startNewBookConversation,
+    thinking,
+    setThinking,
+  } = useTutorState()
   const settings = useApp((s) => s.settings)
   const [input, setInput] = useState('')
   const [contextText, setContextText] = useState('')
   const [selectedText, setSelectedText] = useState<string | null>(null)
   const [showContext, setShowContext] = useState(false)
+  const [showHistory, setShowHistory] = useState(false)
   const [thinkingPhase, setThinkingPhase] = useState<'retrieving' | 'answering' | null>(null)
   const [error, setError] = useState<string | null>(null)
   const endRef = useRef<HTMLDivElement>(null)
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
 
+  // Sync selected text when passed from reader selection ("Ask Deniz")
   useEffect(() => {
-    if (!activeConversationId) void openConversation(null)
-  }, [activeConversationId, openConversation])
+    if (selectedTextForTutor) {
+      setSelectedText(selectedTextForTutor)
+    }
+  }, [selectedTextForTutor])
+
+  // Focus textarea when user clicks "Ask Deniz"
+  useEffect(() => {
+    if (focusTutorTrigger > 0) {
+      const timer = setTimeout(() => {
+        if (textareaRef.current) {
+          textareaRef.current.focus()
+          const len = textareaRef.current.value.length
+          textareaRef.current.setSelectionRange(len, len)
+        }
+      }, 100)
+      return () => clearTimeout(timer)
+    }
+  }, [focusTutorTrigger])
+
+  // Automatically load or create the dedicated local discussion for the active book
+  useEffect(() => {
+    if (document?.id) {
+      void openBookConversation(document.id, document.title)
+    }
+  }, [document?.id, document?.title, openBookConversation])
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -53,13 +96,39 @@ export function TutorPanel({ onClose }: { onClose: () => void }) {
       return
     }
     setError(null)
-    const convId = activeConversationId ?? crypto.randomUUID()
-    if (!activeConversationId) await openConversation(convId)
+
+    // Check if this is a /note command
+    const isNoteCommand = /^\s*\/note(?:\s+([\s\S]*))?$/i.test(trimmed)
+    const noteInstructionMatch = trimmed.match(/^\s*\/note(?:\s+([\s\S]*))?$/i)
+    const rawNoteInstruction = noteInstructionMatch?.[1]?.trim() ?? ''
+
+    // Ensure we are tied to this book's conversation in local SQLite
+    let convId = activeConversationId
+    if (!convId || activeDocumentId !== document.id) {
+      await openBookConversation(document.id, document.title)
+      convId = useAI.getState().activeConversationId
+    }
+    if (!convId) convId = crypto.randomUUID()
+
+    // Scenario C fallback: no selection, no instruction, and no document context
+    if (isNoteCommand && !rawNoteInstruction && !selectedText && !document) {
+      await addMessage({
+        conversation_id: convId,
+        role: 'assistant',
+        content:
+          '📝 **How to use `/note`:**\n\n' +
+          '• **With text selected:** Highlight any sentence or passage in the reader, then type `/note` (or `/note [instruction]`).\n' +
+          '• **Without selection:** Type `/note summarize the key concepts on this page`.\n\n' +
+          'All notes are automatically saved to your **Notebook** for this book!',
+      })
+      return
+    }
 
     // Immediate responsiveness: clear input, post user message immediately
     setInput('')
     const currentSelection = selectedText
     setSelectedText(null)
+    setSelectedTextForTutor(null)
     setThinking(true)
     setThinkingPhase('retrieving')
 
@@ -71,7 +140,7 @@ export function TutorPanel({ onClose }: { onClose: () => void }) {
         documentId: document.id,
         pageNumber: pageNumber || document.last_page,
         selectedText: currentSelection ?? section?.selected,
-        query: trimmed,
+        query: rawNoteInstruction || trimmed,
         maxChunks: 6,
       })
 
@@ -87,6 +156,11 @@ export function TutorPanel({ onClose }: { onClose: () => void }) {
       console.warn('Context retrieval notice:', retrieveErr)
     }
 
+    // Capture prior history BEFORE adding the current message
+    const priorHistory = messages
+      .filter((m) => m.role === 'user' || m.role === 'assistant')
+      .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }))
+
     await addMessage({
       conversation_id: convId,
       role: 'user',
@@ -97,24 +171,84 @@ export function TutorPanel({ onClose }: { onClose: () => void }) {
     setThinkingPhase('answering')
 
     try {
-      const res = await askAI(
-        {
-          operation: 'chat',
-          prompt: trimmed,
-          context: aiContext,
-          modelOverride: settings.ai_model !== 'auto' ? settings.ai_model : undefined,
-        },
-        { provider: activeProvider, providerKind: activeProvider.kind, strategy: 'balanced' },
-      )
-      await addMessage({
-        conversation_id: convId,
-        role: 'assistant',
-        content: res.text,
-        model: res.model,
-        provider: res.provider,
-        tokens_in: res.tokensIn,
-        tokens_out: res.tokensOut,
-      })
+      if (isNoteCommand) {
+        // Build optimal instruction for note generation
+        let finalInstruction = rawNoteInstruction
+        if (!finalInstruction) {
+          if (currentSelection) {
+            finalInstruction =
+              'Synthesize the selected text into a clear, high-yield study note focusing on the core concept, key details, and memorable takeaway.'
+          } else {
+            finalInstruction =
+              'Extract and summarize the most important educational concepts from this page into a structured, high-yield study note for revision.'
+          }
+        }
+
+        const noteData = await generateStudyNote(
+          {
+            instruction: finalInstruction,
+            context: aiContext,
+            modelOverride: settings.ai_model !== 'auto' ? settings.ai_model : undefined,
+          },
+          { provider: activeProvider, providerKind: activeProvider.kind, strategy: 'balanced' },
+        )
+
+        const savedNote = await saveGeneratedNote({
+          documentId: document.id,
+          title: noteData.title,
+          content: noteData.content,
+          userInstruction: rawNoteInstruction || undefined,
+          selectedText: currentSelection || undefined,
+          pageNumber: pageNumber || document.last_page,
+          chapterTitle: section?.title,
+          tags: noteData.tags,
+        })
+
+        // Refresh notes in the store so Notebooks page immediately reflects the new note
+        await useNotes.getState().loadNotes(document.id)
+
+        const takeawayMd = noteData.key_takeaway
+          ? `\n\n> 💡 **Key Takeaway:** ${noteData.key_takeaway}`
+          : ''
+        const tagsMd =
+          noteData.tags && noteData.tags.length > 0
+            ? `\n\n**Tags:** ` + noteData.tags.map((t) => `\`#${t.replace(/^#/, '')}\``).join(' ')
+            : ''
+
+        const assistantMessageContent = `### 📝 Study Note: ${noteData.title}\n\n${noteData.content}${takeawayMd}${tagsMd}`
+
+        await addMessage({
+          conversation_id: convId,
+          role: 'assistant',
+          content: assistantMessageContent,
+          context_json: JSON.stringify({
+            is_note: true,
+            note_id: savedNote.id,
+            document_id: document.id,
+            note_title: noteData.title,
+          }),
+        })
+      } else {
+        const res = await askAI(
+          {
+            operation: 'chat',
+            prompt: trimmed,
+            context: aiContext,
+            history: priorHistory,
+            modelOverride: settings.ai_model !== 'auto' ? settings.ai_model : undefined,
+          },
+          { provider: activeProvider, providerKind: activeProvider.kind, strategy: 'balanced' },
+        )
+        await addMessage({
+          conversation_id: convId,
+          role: 'assistant',
+          content: res.text,
+          model: res.model,
+          provider: res.provider,
+          tokens_in: res.tokensIn,
+          tokens_out: res.tokensOut,
+        })
+      }
     } catch (e) {
       console.error(e)
       setError(e instanceof Error ? e.message : 'AI request failed')
@@ -161,29 +295,106 @@ export function TutorPanel({ onClose }: { onClose: () => void }) {
   return (
     <div className="flex h-full w-full flex-col border-l border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
       <div className="flex items-center justify-between border-b border-slate-200 px-4 py-2.5 dark:border-slate-800">
-        <div className="flex items-center gap-2">
-          <div className="flex h-6 w-6 items-center justify-center rounded-md bg-slate-800 text-teal-300 dark:bg-slate-700">
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-slate-800 text-teal-300 dark:bg-slate-700">
             <WaterWaveMark size={15} />
           </div>
-          <div>
-            <div className="text-[13px] font-semibold">Deniz AI Tutor</div>
-            <div className="text-[10px] text-slate-400">{hasProvider ? activeProvider.name : 'Not configured'}</div>
+          <div className="min-w-0">
+            <div className="text-[13px] font-semibold leading-tight truncate">Deniz AI Tutor</div>
+            <div className="text-[10px] text-slate-400 truncate">
+              {document ? document.title : (hasProvider ? activeProvider.name : 'Not configured')}
+            </div>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={handleClose}
-          onMouseDown={(e) => e.stopPropagation()}
-          onMouseUp={(e) => e.stopPropagation()}
-          onPointerDown={(e) => e.stopPropagation()}
-          onPointerUp={(e) => e.stopPropagation()}
-          className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40 dark:hover:bg-slate-800 dark:hover:text-slate-100 cursor-pointer"
-          title="Close AI Tutor (Esc)"
-          aria-label="Close AI Tutor panel"
-        >
-          <X size={18} strokeWidth={2.2} />
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          {conversations.length > 1 && (
+            <button
+              type="button"
+              onClick={() => setShowHistory(!showHistory)}
+              className={clsx(
+                'flex h-7 items-center gap-1 rounded-md px-2 text-[11px] font-medium transition-colors cursor-pointer',
+                showHistory
+                  ? 'bg-teal-50 text-teal-700 dark:bg-teal-950/40 dark:text-teal-300'
+                  : 'text-slate-400 hover:bg-slate-100 hover:text-slate-800 dark:hover:bg-slate-800 dark:hover:text-slate-100',
+              )}
+              title="Chat history for this book"
+              aria-label="Chat history for this book"
+            >
+              <History size={13} strokeWidth={2} />
+              <span>{conversations.length}</span>
+            </button>
+          )}
+          {document && (
+            <button
+              type="button"
+              onClick={() => {
+                if (document?.id) {
+                  setShowHistory(false)
+                  void startNewBookConversation(document.id, document.title)
+                }
+              }}
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40 dark:hover:bg-slate-800 dark:hover:text-slate-100 cursor-pointer"
+              title="Start a new chat for this book"
+              aria-label="Start a new chat for this book"
+            >
+              <RotateCcw size={15} strokeWidth={2.2} />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleClose}
+            onMouseDown={(e) => e.stopPropagation()}
+            onMouseUp={(e) => e.stopPropagation()}
+            onPointerDown={(e) => e.stopPropagation()}
+            onPointerUp={(e) => e.stopPropagation()}
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40 dark:hover:bg-slate-800 dark:hover:text-slate-100 cursor-pointer"
+            title="Close AI Tutor (Esc)"
+            aria-label="Close AI Tutor panel"
+          >
+            <X size={18} strokeWidth={2.2} />
+          </button>
+        </div>
       </div>
+
+      {showHistory && (
+        <div className="border-b border-slate-200 bg-slate-50/90 p-2.5 dark:border-slate-800 dark:bg-slate-900/90">
+          <div className="mb-1.5 flex items-center justify-between px-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+            <span>Past conversations</span>
+            <span className="text-[10px] font-normal text-slate-400">Offline & local</span>
+          </div>
+          <div className="max-h-40 space-y-1 overflow-y-auto">
+            {conversations.map((c) => {
+              const isActive = c.id === activeConversationId
+              const dateStr = new Date(c.updated_at).toLocaleDateString(undefined, {
+                month: 'short',
+                day: 'numeric',
+                hour: '2-digit',
+                minute: '2-digit',
+              })
+              return (
+                <button
+                  key={c.id}
+                  onClick={() => {
+                    void openConversation(c.id, document?.id)
+                    setShowHistory(false)
+                  }}
+                  className={clsx(
+                    'flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[11px] transition-colors cursor-pointer',
+                    isActive
+                      ? 'bg-teal-600 font-medium text-white shadow-xs'
+                      : 'text-slate-600 hover:bg-slate-200/60 dark:text-slate-300 dark:hover:bg-slate-800',
+                  )}
+                >
+                  <span className="truncate pr-2">{c.title || 'Discussion'}</span>
+                  <span className={clsx('shrink-0 text-[10px]', isActive ? 'text-teal-100' : 'text-slate-400')}>
+                    {dateStr}
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      )}
 
       <div className="flex items-center justify-between border-b border-slate-100 px-4 py-1.5 dark:border-slate-800">
         <span className="text-[10px] font-medium uppercase tracking-wider text-slate-400">Context</span>
@@ -208,8 +419,7 @@ export function TutorPanel({ onClose }: { onClose: () => void }) {
         {messages.length === 0 && (
           <div className="flex flex-col gap-2 pt-2">
             <p className="text-[13px] leading-relaxed text-slate-500 dark:text-slate-400">
-              Ask anything about the page you're reading. I'll pull in only the relevant
-              context from your document.
+              Ask anything about {document?.title ? <span className="font-medium text-slate-700 dark:text-slate-300">"{document.title}"</span> : "the page you're reading"}. I'll pull in relevant context and keep your chat saved locally for this book.
             </p>
             <div className="flex flex-wrap gap-1.5">
               {QUICK_ACTIONS.map((q) => (
@@ -226,28 +436,54 @@ export function TutorPanel({ onClose }: { onClose: () => void }) {
           </div>
         )}
 
-        {messages.map((m) => (
-          <div
-            key={m.id}
-            className={clsx(
-              'max-w-[94%] rounded-xl px-3.5 py-2.5 text-[13px] leading-relaxed shadow-xs transition-all',
-              m.role === 'user'
-                ? 'ml-auto bg-slate-800 text-white shadow-sm dark:bg-slate-700'
-                : 'border border-slate-200/70 bg-slate-50/90 text-slate-800 shadow-xs dark:border-slate-700/60 dark:bg-slate-800 dark:text-slate-200',
-            )}
-          >
-            {m.role === 'assistant' ? (
-              <FormattedMessage content={m.content} />
-            ) : (
-              <div className="whitespace-pre-wrap">{m.content}</div>
-            )}
-            {m.model && m.role === 'assistant' && (
-              <div className="mt-2 flex items-center justify-between border-t border-slate-200/60 pt-1 text-[10px] text-slate-400 dark:border-slate-700/50 dark:text-slate-500">
-                <span>{m.provider ? `${m.provider} • ` : ''}{m.model}</span>
-              </div>
-            )}
-          </div>
-        ))}
+        {messages.map((m) => {
+          const isNoteMessage =
+            m.role === 'assistant' &&
+            (m.content.startsWith('### 📝 Study Note:') ||
+              (m.context_json && m.context_json.includes('"is_note":true')))
+
+          return (
+            <div
+              key={m.id}
+              className={clsx(
+                'max-w-[94%] rounded-xl px-3.5 py-2.5 text-[13px] leading-relaxed shadow-xs transition-all',
+                m.role === 'user'
+                  ? 'ml-auto bg-slate-800 text-white shadow-sm dark:bg-slate-700'
+                  : isNoteMessage
+                  ? 'border border-teal-300/80 bg-teal-50/50 text-slate-800 shadow-xs dark:border-teal-700/60 dark:bg-teal-950/25 dark:text-slate-200'
+                  : 'border border-slate-200/70 bg-slate-50/90 text-slate-800 shadow-xs dark:border-slate-700/60 dark:bg-slate-800 dark:text-slate-200',
+              )}
+            >
+              {m.role === 'assistant' ? (
+                <FormattedMessage content={m.content} />
+              ) : (
+                <div className="whitespace-pre-wrap">{m.content}</div>
+              )}
+              {isNoteMessage && (
+                <div className="mt-3 flex items-center justify-between border-t border-teal-200/70 pt-2 dark:border-teal-800/60">
+                  <span className="flex items-center gap-1.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                    <Check size={12} strokeWidth={2.5} /> Saved to Notebook
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      useApp.getState().setRoute({ name: 'notebooks', documentId: document?.id })
+                    }}
+                    className="flex items-center gap-1 rounded-md bg-teal-600 px-2.5 py-1 text-[11px] font-medium text-white shadow-xs hover:bg-teal-700 transition-colors cursor-pointer"
+                  >
+                    <BookMarked size={12} />
+                    <span>Open in Notebook</span>
+                  </button>
+                </div>
+              )}
+              {m.model && m.role === 'assistant' && (
+                <div className="mt-2 flex items-center justify-between border-t border-slate-200/60 pt-1 text-[10px] text-slate-400 dark:border-slate-700/50 dark:text-slate-500">
+                  <span>{m.provider ? `${m.provider} • ` : ''}{m.model}</span>
+                </div>
+              )}
+            </div>
+          )
+        })}
 
         {thinking && (
           <div className="flex items-center gap-2.5 rounded-xl border border-teal-100 bg-teal-50/70 px-3.5 py-2 text-[12px] text-teal-900 shadow-xs dark:border-teal-900/40 dark:bg-teal-950/30 dark:text-teal-200 animate-pulse">
@@ -264,8 +500,63 @@ export function TutorPanel({ onClose }: { onClose: () => void }) {
       </div>
 
       <div className="border-t border-slate-200 p-3 dark:border-slate-800">
+        {selectedText && (
+          <div className="mb-2.5 rounded-lg border border-teal-200/90 bg-teal-50/90 p-2.5 text-[12px] text-teal-950 dark:border-teal-800/80 dark:bg-teal-950/40 dark:text-teal-200 shadow-xs animate-in fade-in duration-150">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-start gap-1.5 min-w-0">
+                <div className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-teal-200/80 text-teal-800 dark:bg-teal-800/80 dark:text-teal-200 mt-0.5">
+                  <WaterWaveMark size={10} />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-teal-700 dark:text-teal-300">
+                    Selected Excerpt
+                  </div>
+                  <p className="line-clamp-3 text-[12px] leading-snug italic text-slate-700 dark:text-slate-200 mt-0.5">
+                    "{selectedText}"
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedText(null)
+                  setSelectedTextForTutor(null)
+                }}
+                className="shrink-0 rounded p-1 text-slate-400 hover:bg-teal-100 hover:text-slate-700 dark:hover:bg-teal-900 dark:hover:text-slate-200 cursor-pointer"
+                title="Clear selected excerpt"
+                aria-label="Clear selected excerpt"
+              >
+                <X size={13} />
+              </button>
+            </div>
+            <div className="mt-2 flex flex-wrap gap-1 border-t border-teal-200/60 pt-2 dark:border-teal-800/60">
+              <button
+                type="button"
+                onClick={() => ask('/note')}
+                disabled={thinking || !hasProvider}
+                className="rounded-full border border-teal-600 bg-teal-600 px-2.5 py-0.5 text-[10.5px] font-semibold text-white shadow-2xs hover:bg-teal-700 cursor-pointer disabled:opacity-50 transition-colors flex items-center gap-1"
+              >
+                <span>📝 /note</span>
+                <span>Save Note</span>
+              </button>
+              {['Explain this simply', 'Why is this important?', 'Give an example'].map((act) => (
+                <button
+                  key={act}
+                  type="button"
+                  onClick={() => ask(act)}
+                  disabled={thinking || !hasProvider}
+                  className="rounded-full border border-teal-200/80 bg-white/90 px-2.5 py-0.5 text-[10.5px] font-medium text-teal-800 shadow-2xs hover:bg-teal-100/70 dark:border-teal-700/60 dark:bg-slate-800 dark:text-teal-200 dark:hover:bg-teal-900/60 cursor-pointer disabled:opacity-50 transition-colors"
+                >
+                  {act}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
         <div className="flex items-end gap-2">
           <textarea
+            ref={textareaRef}
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {
@@ -275,7 +566,13 @@ export function TutorPanel({ onClose }: { onClose: () => void }) {
               }
             }}
             rows={1}
-            placeholder={hasProvider ? 'Ask about this page…' : 'Configure an AI provider first'}
+            placeholder={
+              hasProvider
+                ? selectedText
+                  ? 'Ask anything about this selection…'
+                  : 'Ask about this page…'
+                : 'Configure an AI provider first'
+            }
             className="max-h-28 min-h-[36px] flex-1 resize-none rounded-md border border-slate-300 bg-white px-3 py-2 text-[13px] focus:outline-none focus:ring-2 focus:ring-teal-600/25 focus:border-teal-600 dark:border-slate-600 dark:bg-slate-800"
           />
           <Button size="icon" onClick={() => ask(input)} disabled={!input.trim() || !hasProvider} aria-label="Send">
@@ -305,15 +602,18 @@ function describeContextCount(contextText: string): string {
 
 function useTutorState() {
   const all = useAI()
-  const [thinking, setThinking] = useState(false)
   return {
     activeProvider: all.activeProvider,
     messages: all.messages,
+    conversations: all.conversations,
     activeConversationId: all.activeConversationId,
+    activeDocumentId: all.activeDocumentId,
     addMessage: all.addMessage,
     openConversation: all.openConversation,
+    openBookConversation: all.openBookConversation,
+    startNewBookConversation: all.startNewBookConversation,
     loadProviders: all.loadProviders,
-    thinking,
-    setThinking,
+    thinking: all.thinking,
+    setThinking: all.setThinking,
   }
 }

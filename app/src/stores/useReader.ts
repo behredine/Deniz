@@ -23,6 +23,10 @@ interface ReaderState {
   setDistraction: (b: boolean) => void
   setOutline: (b: boolean) => void
   setPanel: (b: boolean) => void
+  selectedTextForTutor: string | null
+  focusTutorTrigger: number
+  setSelectedTextForTutor: (text: string | null) => void
+  askDeniz: (text: string) => void
   recordVisit: () => Promise<void>
 }
 
@@ -35,6 +39,8 @@ export const useReader = create<ReaderState>((set, get) => ({
   distractionFree: false,
   outlineOpen: false,
   panelOpen: false,
+  selectedTextForTutor: null,
+  focusTutorTrigger: 0,
   sessionId: null,
   pageEnteredAt: Date.now(),
   lastPageStay: 0,
@@ -109,6 +115,14 @@ export const useReader = create<ReaderState>((set, get) => ({
   setDistraction: (b) => set({ distractionFree: b }),
   setOutline: (b) => set({ outlineOpen: b }),
   setPanel: (b) => set({ panelOpen: b }),
+  setSelectedTextForTutor: (text) => set({ selectedTextForTutor: text }),
+  askDeniz: (text) => {
+    set({
+      panelOpen: true,
+      selectedTextForTutor: text,
+      focusTutorTrigger: Date.now(),
+    })
+  },
 
   recordVisit: async () => {
     const { document, sessionId, pageEnteredAt, lastPageStay, currentPage } = get()

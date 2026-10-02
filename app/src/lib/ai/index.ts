@@ -2,17 +2,28 @@
 // Handles: retrieval-informed context building, model routing, caching,
 // usage recording, and error handling with graceful fallbacks.
 
-import type { AIContext, AIOperation, AIProvider, AIProviderKind } from '../../types'
+import type { AIContext, AIOperation, AIProvider, AIProviderKind, Note, CompiledNotebook } from '../../types'
 import { db } from './cache'
 import { pickModel, estimateCost } from './router'
 import { createProvider, type ChatMessage } from './providers'
-import { extractJsonBlock, sanitizeChatOutput, validateQuiz, validateConceptExtract, validateChapterDetect } from './schemas'
+import {
+  extractJsonBlock,
+  sanitizeChatOutput,
+  validateQuiz,
+  validateConceptExtract,
+  validateChapterDetect,
+  validateNoteGen,
+  validateNotebookCompile,
+  type NoteGenOutput,
+} from './schemas'
 import { TOKEN_BUDGETS, compactExcerpt, firstAndLastSlices, trimToTokens } from './budget'
 
 export interface AIRequest {
   operation: AIOperation
   prompt: string
   context?: AIContext
+  /** Recent messages in the conversation for multi-turn chat context. */
+  history?: { role: 'user' | 'assistant'; content: string }[]
   providerOverrideId?: string
   modelOverride?: string
   jsonMode?: boolean
@@ -49,16 +60,34 @@ export async function askAI(req: AIRequest, settings: {
   providerKind: AIProviderKind
   strategy: 'fast' | 'balanced' | 'quality'
 }): Promise<AIResponse> {
-const decision = pickModel(req.operation, settings.providerKind, req.modelOverride)
+  const decision = pickModel(req.operation, settings.providerKind, req.modelOverride)
 
+  const isFollowUp = !!(req.history && req.history.length > 0)
   // Build minimal context.
   const contextText = buildContextText(req.context, req.operation)
-  const systemPrompt = buildSystemPrompt(req.operation)
+  const systemPrompt = buildSystemPrompt(req.operation, { isFollowUp })
 
-  const messages: ChatMessage[] = [
+  const rawMessages: ChatMessage[] = [
     { role: 'system', content: systemPrompt },
-    { role: 'user', content: `${contextText ? contextText + '\n\n---\n\n' : ''}${req.prompt}` },
   ]
+
+  // Multi-turn conversational history: include recent turns so model maintains context and avoids re-introducing itself
+  if (req.history && req.history.length > 0) {
+    const recent = req.history.slice(-8)
+    for (const h of recent) {
+      rawMessages.push({
+        role: h.role,
+        content: trimToTokens(h.content, 400),
+      })
+    }
+  }
+
+  rawMessages.push({
+    role: 'user',
+    content: `${contextText ? contextText + '\n\n---\n\n' : ''}${req.prompt}`,
+  })
+
+  const messages = normalizeChatMessages(rawMessages)
 
   // Cache check (exact + normalized).
   const cacheKey = `ai:${req.operation}:${hash([...messages.map((m) => m.content)].join('|')).slice(0, 48)}`
@@ -79,9 +108,10 @@ const decision = pickModel(req.operation, settings.providerKind, req.modelOverri
     timeoutMs: req.timeoutMs,
   })
 
+  const cleanedText = req.jsonMode ? result.text : sanitizeChatOutput(result.text, { isFollowUp })
   const cost = estimateCost(result.tokensIn, result.tokensOut, result.model)
   const response: AIResponse = {
-    text: result.text,
+    text: cleanedText,
     model: result.model,
     provider: result.provider,
     cached: false,
@@ -119,7 +149,7 @@ function buildContextText(ctx: AIContext | undefined, operation: AIOperation): s
   return parts.join('\n\n')
 }
 
-function buildSystemPrompt(op: AIOperation): string {
+function buildSystemPrompt(op: AIOperation, options?: { isFollowUp?: boolean }): string {
   const base =
     'You are Deniz, an AI tutor embedded in a learning environment. ' +
     'You help the reader understand their document deeply. Be precise and honest; ' +
@@ -175,15 +205,70 @@ function buildSystemPrompt(op: AIOperation): string {
       )
     case 'classify':
       return base + ' Classify the following input concisely.'
-    default:
+    case 'note_gen':
       return (
         base +
-        ' Provide clear, engaging, and beautifully structured explanations tailored for a student reading this document. ' +
+        ' You are creating a high-yield, structured study note for a student. ' +
+        'CRITICAL RULES FOR STUDY NOTES: ' +
+        '1. Be concise, technically precise, and self-contained so the note is valuable on its own for long-term revision. ' +
+        '2. Use the selected passage or book context as the primary source, while accurately incorporating any additional user instructions. ' +
+        '3. Structure the note with appropriate elements: a short descriptive title, core idea, essential key details, mechanisms or step-by-step sequences when helpful, intuitive examples when useful, and a memorable takeaway. ' +
+        '4. Preserve critical definitions, equations, relationships, and technical distinctions. ' +
+        '5. Format mathematical equations with standard LaTeX notation: use $...$ for inline math and $$...$$ on its own line for display equations. ' +
+        '6. Absolutely NO conversational filler, greetings, pleasantries, preambles ("Sure, here is your note:"), or sign-offs. ' +
+        '7. Respond ONLY with valid JSON matching: {"title":string,"content":string,"tags":[string],"key_takeaway":string}. ' +
+        'The "content" field must be beautifully formatted Markdown (concise bullet points, bold key terms, equations, clean sections).'
+      )
+    case 'notebook_compile':
+      return (
+        base +
+        ' You are an expert textbook editor compiling a student\'s saved study notes into a structured, cohesive study notebook. ' +
+        'RULES FOR COMPILATION: ' +
+        '1. Organize the notes into a logical learning sequence and coherent chapters. ' +
+        '2. Consolidate genuine duplicate explanations without losing distinct details or examples. ' +
+        '3. Add short transitional bridges or brief context only where necessary for flow and clarity. ' +
+        '4. Preserve all important technical definitions, code, equations, and distinctions from the original notes. ' +
+        '5. Format mathematical equations with standard LaTeX notation ($...$ for inline, $$...$$ for display). ' +
+        '6. Never invent unsupported material; maintain focus on high-yield revision. ' +
+        '7. Respond ONLY with valid JSON matching: {"title":string,"subtitle":string,"key_themes":[string],"chapters":[{"title":string,"summary":string,"sections":[{"title":string,"content":string,"takeaway":string,"source_pages":[number]}]}]}.'
+      )
+    default: {
+      const greetingDirective = options?.isFollowUp
+        ? 'IMPORTANT - ONGOING CONVERSATION: This is a continuation of an ongoing chat. Absolutely DO NOT greet the user (no "Hi", "Hello", "Hey there"), DO NOT introduce yourself (no "I am Deniz", "As an AI tutor"), and DO NOT use filler pleasantries ("Sure!", "Great question!"). Dive STRAIGHT into the answer and key educational points immediately.'
+        : 'Get straight to the answer without repetitive greetings or pleasantries. Never say "Hi, I am Deniz" or introduce yourself unless specifically asked. Focus immediately on the user\'s question and core educational concepts.'
+
+      return (
+        base + ' ' +
+        greetingDirective + ' ' +
+        'Provide clear, engaging, and beautifully structured explanations tailored for a student reading this document. ' +
         'Write in elegant, readable prose with clean paragraphs and intuitive examples. ' +
-        'When organizing points, use clean bullet points or numbered lists without cluttering the text with excessive symbols or raw markup. ' +
+        'When organizing points, use clean bullet points or numbered lists without cluttering the text with excessive raw markup. ' +
+        'When writing mathematical formulas, use clean LaTeX syntax: $...$ for inline math and $$...$$ on its own line for standalone display equations so they render into proper mathematical notation. ' +
         'Ensure the text is pleasant, inviting, and easy to absorb.'
       )
+    }
   }
+}
+
+function normalizeChatMessages(messages: ChatMessage[]): ChatMessage[] {
+  const result: ChatMessage[] = []
+  for (const m of messages) {
+    if (m.role === 'system') {
+      result.push(m)
+      continue
+    }
+    const last = result[result.length - 1]
+    if (last && last.role === m.role) {
+      last.content = `${last.content}\n\n${m.content}`
+    } else {
+      result.push({ role: m.role, content: m.content })
+    }
+  }
+  const firstNonSystemIdx = result.findIndex((m) => m.role !== 'system')
+  if (firstNonSystemIdx >= 0 && result[firstNonSystemIdx].role !== 'user') {
+    result.splice(firstNonSystemIdx, 1)
+  }
+  return result
 }
 
 function hash(s: string): string {
@@ -270,6 +355,110 @@ export async function detectChaptersAI(
     throw new Error(`Chapter detection validation failed: ${validated.errors.join('; ')}`)
   }
   return validated.data
+}
+
+export async function generateStudyNote(
+  opts: {
+    instruction: string
+    context?: AIContext
+    modelOverride?: string
+  },
+  settings: Parameters<typeof askAI>[1],
+): Promise<NoteGenOutput> {
+  const prompt = opts.instruction.trim()
+    ? `Create a study note based on the following instruction: ${opts.instruction.trim()}`
+    : 'Create a concise, high-yield study note summarizing the essential concept from the selected text or excerpt.'
+
+  const res = await askAI(
+    {
+      operation: 'note_gen',
+      prompt,
+      context: opts.context,
+      modelOverride: opts.modelOverride,
+      jsonMode: true,
+      maxTokens: 2000,
+    },
+    settings,
+  )
+
+  const parsed = extractJsonBlock(res.text)
+  const validated = validateNoteGen(parsed, res.text)
+  return validated.data
+}
+
+export async function compileNotebookAI(
+  opts: {
+    documentTitle: string
+    author?: string
+    notes: Note[]
+    modelOverride?: string
+  },
+  settings: Parameters<typeof askAI>[1],
+): Promise<CompiledNotebook> {
+  const notesDigest = opts.notes.map((n, idx) => ({
+    index: idx + 1,
+    title: n.title,
+    chapter: n.chapter_title ?? 'General',
+    page: n.page_number,
+    content: n.content,
+    instruction: n.user_instruction,
+    tags: n.tags,
+  }))
+
+  const prompt = `Compile these ${opts.notes.length} study notes for the book "${opts.documentTitle}" into a unified, well-structured study notebook.\n\nNotes Collection:\n${JSON.stringify(notesDigest, null, 2)}`
+
+  const res = await askAI(
+    {
+      operation: 'notebook_compile',
+      prompt,
+      modelOverride: opts.modelOverride,
+      jsonMode: true,
+      maxTokens: 4096,
+      timeoutMs: 60000,
+    },
+    settings,
+  )
+
+  const parsed = extractJsonBlock(res.text)
+  const validated = validateNotebookCompile(parsed)
+
+  if (!validated.valid || !validated.data) {
+    // Graceful fallback: group notes by chapter or into a single chapter
+    const fallbackChapters = [
+      {
+        title: 'Core Concepts & Study Notes',
+        summary: `Compiled study notes for ${opts.documentTitle}.`,
+        sections: opts.notes.map((n) => ({
+          title: n.title,
+          content: n.content,
+          source_pages: n.page_number ? [n.page_number] : undefined,
+          takeaway: n.tags?.join(', '),
+        })),
+      },
+    ]
+    return {
+      title: `${opts.documentTitle} — Study Notebook`,
+      subtitle: opts.author ? `Notes from ${opts.author}` : 'Comprehensive Study & Revision Notes',
+      document_id: opts.notes[0]?.document_id ?? '',
+      document_title: opts.documentTitle,
+      author: opts.author,
+      generated_at: new Date().toISOString(),
+      total_notes_compiled: opts.notes.length,
+      chapters: fallbackChapters,
+    }
+  }
+
+  return {
+    title: validated.data.title || `${opts.documentTitle} — Study Notebook`,
+    subtitle: validated.data.subtitle || 'Comprehensive Study & Revision Notes',
+    document_id: opts.notes[0]?.document_id ?? '',
+    document_title: opts.documentTitle,
+    author: opts.author,
+    generated_at: new Date().toISOString(),
+    total_notes_compiled: opts.notes.length,
+    chapters: validated.data.chapters,
+    key_themes: validated.data.key_themes,
+  }
 }
 
 export { extractJsonBlock, sanitizeChatOutput }

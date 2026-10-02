@@ -10,7 +10,7 @@ export type Route =
   | { name: 'map'; documentId: string }
   | { name: 'quizzes'; documentId?: string }
   | { name: 'progress' }
-  | { name: 'notebooks' }
+  | { name: 'notebooks'; documentId?: string }
   | { name: 'audio' }
   | { name: 'settings' }
 
