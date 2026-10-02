@@ -288,8 +288,8 @@ export function StudyPage({ documentId }: { documentId: string }) {
               setFsTutorOpen(!fsTutorOpen)
               setFsOutlineOpen(false)
             }}
-            title="AI Tutor (Ctrl+K)"
-            aria-label="AI Tutor"
+            title="Deniz Chat (Ctrl+K)"
+            aria-label="Deniz Chat"
           >
             <PanelRight size={13} />
           </Button>
@@ -488,7 +488,7 @@ export function StudyPage({ documentId }: { documentId: string }) {
             variant={panelOpen ? 'primary' : 'ghost'}
             size="icon"
             onClick={() => setPanel(!panelOpen)}
-            title="AI tutor (Ctrl+K)"
+            title="Deniz Chat (Ctrl+K)"
           >
             <PanelRight size={14} />
           </Button>

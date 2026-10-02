@@ -334,7 +334,7 @@ export function SettingsPage() {
               your library.
             </p>
             <p>
-              When you use the AI tutor, only a small relevant excerpt (the current page and a few matching
+              When you use Deniz Chat, only a small relevant excerpt (the current page and a few matching
               paragraphs) is sent to your configured AI provider — never the whole document, and never other
               documents.
             </p>

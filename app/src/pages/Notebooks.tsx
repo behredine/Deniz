@@ -39,6 +39,8 @@ import {
   Layers,
   AlertCircle,
   RotateCcw,
+  Presentation,
+  FileText,
 } from 'lucide-react'
 import { clsx } from 'clsx'
 
@@ -138,6 +140,7 @@ export function NotebooksPage({ documentId }: { documentId?: string }) {
   const [showCompileModal, setShowCompileModal] = useState(false)
   const [exportingPdf, setExportingPdf] = useState(false)
   const [exportSuccess, setExportSuccess] = useState(false)
+  const [exportLayout, setExportLayout] = useState<'slides' | 'document'>('slides')
 
   // Learning history analytics state (legacy tab)
   const [data, setData] = useState<Record<string, NotebookData>>({})
@@ -261,7 +264,7 @@ export function NotebooksPage({ documentId }: { documentId?: string }) {
     setExportingPdf(true)
     setExportSuccess(false)
     try {
-      const saved = await exportCompiledNotebookPdf(compiledNotebook)
+      const saved = await exportCompiledNotebookPdf(compiledNotebook, { layout: exportLayout })
       if (saved) {
         setExportSuccess(true)
         setTimeout(() => setExportSuccess(false), 3500)
@@ -606,7 +609,7 @@ export function NotebooksPage({ documentId }: { documentId?: string }) {
                       No study notes yet for "{activeDocument?.title}"
                     </h3>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-md mx-auto leading-relaxed">
-                      You can create study notes while reading using the <strong>/note</strong> command in the AI Tutor chat.
+                      You can create study notes while reading using the <strong>/note</strong> command in Deniz Chat.
                     </p>
                     <div className="mt-4 inline-flex flex-col sm:flex-row gap-2 text-left bg-slate-50 dark:bg-slate-800/80 p-3 rounded-lg border border-slate-200/80 dark:border-slate-700/60 text-xs">
                       <div>
@@ -1109,10 +1112,44 @@ export function NotebooksPage({ documentId }: { documentId?: string }) {
             </div>
 
             {/* Modal Footer */}
-            <div className="flex items-center justify-between border-t border-slate-200 dark:border-slate-800 px-6 py-3 bg-slate-50 dark:bg-slate-900/90 shrink-0">
-              <span className="text-xs text-slate-400">
-                Original notes remain saved and unmodified in your collection.
-              </span>
+            <div className="flex items-center justify-between border-t border-slate-200 dark:border-slate-800 px-6 py-3 bg-slate-50 dark:bg-slate-900/90 shrink-0 gap-3">
+              {compiledNotebook ? (
+                <div className="flex items-center gap-1.5 bg-slate-200/80 dark:bg-slate-800 p-0.5 rounded-lg text-xs font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => setExportLayout('slides')}
+                    className={clsx(
+                      'px-2.5 py-1 rounded-md transition-all cursor-pointer flex items-center gap-1.5',
+                      exportLayout === 'slides'
+                        ? 'bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-300 shadow-sm'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200',
+                    )}
+                    title="Export as widescreen PowerPoint-style landscape presentation slides"
+                  >
+                    <Presentation size={13} />
+                    <span>PowerPoint Slides</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setExportLayout('document')}
+                    className={clsx(
+                      'px-2.5 py-1 rounded-md transition-all cursor-pointer flex items-center gap-1.5',
+                      exportLayout === 'document'
+                        ? 'bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-300 shadow-sm'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200',
+                    )}
+                    title="Export as classic A4 portrait study document"
+                  >
+                    <FileText size={13} />
+                    <span>A4 Document</span>
+                  </button>
+                </div>
+              ) : (
+                <span className="text-xs text-slate-400">
+                  Original notes remain saved and unmodified in your collection.
+                </span>
+              )}
+
               <div className="flex items-center gap-2">
                 <Button variant="secondary" size="sm" onClick={() => setShowCompileModal(false)}>
                   Close
@@ -1122,7 +1159,7 @@ export function NotebooksPage({ documentId }: { documentId?: string }) {
                     <Button
                       variant="outline"
                       size="sm"
-                      onClick={() => printCompiledNotebook(compiledNotebook)}
+                      onClick={() => printCompiledNotebook(compiledNotebook, { layout: exportLayout })}
                       className="border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
                       title="Open native print dialog for 100% Vector PDF or printing"
                     >
@@ -1146,7 +1183,13 @@ export function NotebooksPage({ documentId }: { documentId?: string }) {
                         <FileDown size={13} />
                       )}
                       <span>
-                        {exportingPdf ? 'Exporting…' : exportSuccess ? 'PDF Exported!' : 'Export to PDF'}
+                        {exportingPdf
+                          ? 'Exporting…'
+                          : exportSuccess
+                            ? 'PDF Exported!'
+                            : exportLayout === 'slides'
+                              ? 'Export Slides (PDF)'
+                              : 'Export Document (PDF)'}
                       </span>
                     </Button>
                   </>

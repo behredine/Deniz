@@ -300,7 +300,7 @@ export function TutorPanel({ onClose }: { onClose: () => void }) {
             <WaterWaveMark size={15} />
           </div>
           <div className="min-w-0">
-            <div className="text-[13px] font-semibold leading-tight truncate">Deniz AI Tutor</div>
+            <div className="text-[13px] font-semibold leading-tight truncate">Deniz Chat</div>
             <div className="text-[10px] text-slate-400 truncate">
               {document ? document.title : (hasProvider ? activeProvider.name : 'Not configured')}
             </div>
@@ -348,8 +348,8 @@ export function TutorPanel({ onClose }: { onClose: () => void }) {
             onPointerDown={(e) => e.stopPropagation()}
             onPointerUp={(e) => e.stopPropagation()}
             className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40 dark:hover:bg-slate-800 dark:hover:text-slate-100 cursor-pointer"
-            title="Close AI Tutor (Esc)"
-            aria-label="Close AI Tutor panel"
+            title="Close Deniz Chat (Esc)"
+            aria-label="Close Deniz Chat panel"
           >
             <X size={18} strokeWidth={2.2} />
           </button>
