@@ -32,9 +32,16 @@ export function ComprehensionCheck({
 }: ComprehensionCheckProps) {
   const [answers, setAnswers] = useState<Answer[]>([])
   const [submitted, setSubmitted] = useState(false)
+  // The question being shown is tracked explicitly. Deriving it from
+  // answers.length would advance the moment an answer is recorded, so the
+  // feedback would be shown against the following question.
+  const [index, setIndex] = useState(0)
+  // Set once the current question has been answered, so feedback can be shown
+  // before moving on instead of silently advancing to the next question.
+  const [revealed, setRevealed] = useState(false)
 
   const questions = questionData?.questions ?? []
-  const qIdx = answers.length
+  const qIdx = index
 
   if (!questionData || questions.length === 0) return null
 
@@ -102,6 +109,11 @@ export function ComprehensionCheck({
   const q = questions[qIdx]
   if (qIdx >= questions.length) return null
 
+  const chosen = answers[qIdx]?.chosen
+  const answered = chosen !== undefined
+  const isCorrect = answered && chosen === q.correct_idx
+  const isLast = qIdx === questions.length - 1
+
   return (
     <Modal onClose={onPostpone}>
       <div className="mb-1 text-[11px] font-medium uppercase tracking-wider text-slate-400">
@@ -112,40 +124,105 @@ export function ComprehensionCheck({
 
       <p className="mb-3 text-[14px] font-medium">{q.question}</p>
       <div className="space-y-2">
-        {q.options.map((opt, i) => (
-          <button
-            key={i}
-            onClick={() => {
-              setAnswers((prev) => [...prev, { q, chosen: i }])
-            }}
-            className={clsx(
-              'flex w-full items-center justify-between rounded-lg border px-3 py-2.5 text-left text-[13px] transition-colors',
-              answers[qIdx]?.chosen === i
-                ? 'border-sky-500 bg-sky-50/80 text-sky-950 font-medium dark:bg-sky-500/15 dark:text-sky-200'
-                : 'border-slate-200 hover:border-sky-300 hover:bg-sky-50/30 dark:border-slate-700 dark:hover:bg-slate-800',
-            )}
-          >
-            <span>{opt}</span>
-            <span className="font-mono text-[10px] text-slate-400 text-right w-4">{String.fromCharCode(65 + i)}</span>
-          </button>
-        ))}
+        {q.options.map((opt, i) => {
+          const isChosen = chosen === i
+          const isAnswer = i === q.correct_idx
+          return (
+            <button
+              key={i}
+              onClick={() => {
+                // Ignore clicks after answering; the verdict must not flip.
+                if (revealed) return
+                setAnswers((prev) => {
+                  const next = [...prev]
+                  next[qIdx] = { q, chosen: i }
+                  return next
+                })
+                setRevealed(true)
+              }}
+              className={clsx(
+                'flex w-full items-center justify-between rounded-lg border px-3 py-2.5 text-left text-[13px] transition-colors',
+                revealed && isAnswer && 'border-emerald-500 bg-emerald-50/80 text-emerald-950 dark:bg-emerald-500/15 dark:text-emerald-200',
+                revealed && isChosen && !isAnswer && 'border-rose-500 bg-rose-50/80 text-rose-950 dark:bg-rose-500/15 dark:text-rose-200',
+                revealed && !isChosen && !isAnswer && 'border-slate-200 opacity-60 dark:border-slate-700',
+                !revealed && 'border-slate-200 hover:border-sky-300 hover:bg-sky-50/30 dark:border-slate-700 dark:hover:bg-slate-800',
+              )}
+            >
+              <span className="flex items-center gap-2">
+                <span
+                  className={clsx(
+                    'font-mono text-[10px]',
+                    revealed && isAnswer ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400',
+                  )}
+                >
+                  {String.fromCharCode(65 + i)}
+                </span>
+                {opt}
+              </span>
+              {revealed && isAnswer && <CheckCircle2 size={14} className="shrink-0 text-emerald-500" />}
+              {revealed && isChosen && !isAnswer && <XCircle size={14} className="shrink-0 text-rose-500" />}
+            </button>
+          )
+        })}
       </div>
 
-      <div className="mt-4 flex items-center justify-between">
-        <Button variant="ghost" size="sm" onClick={onPostpone}>
-          Postpone
-        </Button>
-        <Button
-          size="sm"
-          disabled={answers.length < questions.length || answers.reduce((a, b) => a + (b.chosen >= 0 ? 1 : 0), 0) < questions.length}
-          onClick={() => {
-            setSubmitted(true)
-            onAnswered()
-            void recordQuizAnswer(documentId, questionData.id, answers, pageNumber)
-          }}
+      {revealed && (
+        <div
+          className={clsx(
+            'mt-3 rounded-md border-l-2 px-3 py-2 text-[12.5px] leading-relaxed',
+            isCorrect
+              ? 'border-emerald-500 bg-emerald-500/5 text-slate-700 dark:text-slate-300'
+              : 'border-amber-500 bg-amber-500/5 text-slate-700 dark:text-slate-300',
+          )}
         >
-          See results
-        </Button>
+          <div className="mb-1 flex items-center gap-1.5 font-semibold">
+            {isCorrect ? (
+              <>
+                <CheckCircle2 size={13} className="text-emerald-500" />
+                <span className="text-emerald-600 dark:text-emerald-400">Correct</span>
+              </>
+            ) : (
+              <>
+                <XCircle size={13} className="text-rose-500" />
+                <span className="text-rose-600 dark:text-rose-400">Not quite</span>
+              </>
+            )}
+          </div>
+          {q.explanation && <span>{q.explanation}</span>}
+          {!isCorrect && (
+            <span className="mt-1 block text-slate-500 dark:text-slate-400">
+              The correct answer is {String.fromCharCode(65 + q.correct_idx)} — {q.options[q.correct_idx]}.
+            </span>
+          )}
+        </div>
+      )}
+
+      <div className="mt-4 flex items-center justify-between">
+        {revealed ? (
+          <Button
+            size="sm"
+            className="ml-auto"
+            onClick={() => {
+              if (isLast) {
+                setSubmitted(true)
+                onAnswered()
+                void recordQuizAnswer(documentId, questionData.id, answers, pageNumber)
+              } else {
+                setIndex((previous) => previous + 1)
+                setRevealed(false)
+              }
+            }}
+          >
+            {isLast ? 'See results' : 'Next question'}
+          </Button>
+        ) : (
+          <>
+            <Button variant="ghost" size="sm" onClick={onPostpone}>
+              Postpone
+            </Button>
+            <span className="text-[11px] text-slate-400">Pick an answer to continue</span>
+          </>
+        )}
       </div>
     </Modal>
   )

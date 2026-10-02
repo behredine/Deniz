@@ -356,31 +356,97 @@ function QuestionBlock({
 }) {
   const chosen = answers.get(q.id)
   const options = parseOptions(q.options)
+  // Feedback appears the moment an option is picked and updates if the reader
+  // changes their mind, so there is never a silent wrong answer.
+  const answered = chosen !== undefined
+  const isCorrect = answered && chosen === q.correct_idx
+
   return (
     <div>
       <div className="mb-2 flex items-start gap-2">
-        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-sky-500/10 font-mono text-[11px] font-semibold text-sky-600 dark:text-sky-400">
+        <span
+          className={clsx(
+            'flex h-5 w-5 shrink-0 items-center justify-center rounded-md font-mono text-[11px] font-semibold',
+            answered
+              ? isCorrect
+                ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                : 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+              : 'bg-sky-500/10 text-sky-600 dark:text-sky-400',
+          )}
+        >
           {qi + 1}
         </span>
         <p className="text-[14px] font-medium leading-snug">{q.question}</p>
+        {answered && (
+          <span className="ml-auto flex shrink-0 items-center gap-1 text-[11px] font-medium">
+            {isCorrect ? (
+              <>
+                <CheckCircle2 size={13} className="text-emerald-500" />
+                <span className="text-emerald-600 dark:text-emerald-400">Correct</span>
+              </>
+            ) : (
+              <>
+                <XCircle size={13} className="text-rose-500" />
+                <span className="text-rose-600 dark:text-rose-400">Incorrect</span>
+              </>
+            )}
+          </span>
+        )}
       </div>
       <div className="ml-7 grid grid-cols-1 gap-2 sm:grid-cols-2">
-        {options.map((opt, oi) => (
-          <button
-            key={oi}
-            onClick={() => setAnswers((prev) => new Map(prev).set(q.id, oi))}
-            className={clsx(
-              'flex items-center gap-2 rounded-lg border px-3 py-2 text-left text-[13px] transition-colors',
-              chosen === oi
-                ? 'border-sky-500 bg-sky-50/80 text-sky-950 font-medium dark:bg-sky-500/15 dark:text-sky-200'
-                : 'border-slate-200 hover:border-sky-300 hover:bg-sky-50/30 dark:border-slate-700 dark:hover:bg-slate-800',
-            )}
-          >
-            <span className="font-mono text-[10px] text-slate-400">{String.fromCharCode(65 + oi)}</span>
-            <span>{opt}</span>
-          </button>
-        ))}
+        {options.map((opt, oi) => {
+          const isChosen = chosen === oi
+          const isAnswer = oi === q.correct_idx
+          return (
+            <button
+              key={oi}
+              onClick={() => setAnswers((prev) => new Map(prev).set(q.id, oi))}
+              className={clsx(
+                'flex items-center gap-2 rounded-lg border px-3 py-2 text-left text-[13px] transition-colors',
+                answered && isAnswer && 'border-emerald-500 bg-emerald-50/80 text-emerald-950 dark:bg-emerald-500/15 dark:text-emerald-200',
+                answered && isChosen && !isAnswer && 'border-rose-500 bg-rose-50/80 text-rose-950 dark:bg-rose-500/15 dark:text-rose-200',
+                answered && !isChosen && !isAnswer && 'border-slate-200 opacity-60 hover:opacity-100 dark:border-slate-700',
+                !answered && 'border-slate-200 hover:border-sky-300 hover:bg-sky-50/30 dark:border-slate-700 dark:hover:bg-slate-800',
+              )}
+            >
+              <span
+                className={clsx(
+                  'font-mono text-[10px]',
+                  answered && isAnswer ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400',
+                )}
+              >
+                {String.fromCharCode(65 + oi)}
+              </span>
+              <span>{opt}</span>
+              {answered && isAnswer && <CheckCircle2 size={13} className="ml-auto shrink-0 text-emerald-500" />}
+              {answered && isChosen && !isAnswer && <XCircle size={13} className="ml-auto shrink-0 text-rose-500" />}
+            </button>
+          )
+        })}
       </div>
+      {answered && (
+        <div
+          className={clsx(
+            'ml-7 mt-2 rounded-md border-l-2 px-3 py-2 text-[12px] leading-relaxed',
+            isCorrect
+              ? 'border-emerald-500 bg-emerald-500/5 text-slate-700 dark:text-slate-300'
+              : 'border-amber-500 bg-amber-500/5 text-slate-700 dark:text-slate-300',
+          )}
+        >
+          {q.explanation ? (
+            <span>{q.explanation}</span>
+          ) : (
+            <span className="text-slate-500 dark:text-slate-400">
+              The correct answer is {String.fromCharCode(65 + q.correct_idx)}.
+            </span>
+          )}
+          {!isCorrect && (
+            <span className="mt-1 block text-slate-500 dark:text-slate-400">
+              The correct answer is {String.fromCharCode(65 + q.correct_idx)} — {options[q.correct_idx]}.
+            </span>
+          )}
+        </div>
+      )}
     </div>
   )
 }
