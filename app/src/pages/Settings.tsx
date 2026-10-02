@@ -11,6 +11,7 @@ import { Card, CardBody, CardHeader, CardTitle } from '../components/ui/card'
 import { Field, Input, Select } from '../components/ui/input'
 import { PageHeader } from '../components/layout/AppShell'
 import { KeyRound, Plus, ShieldCheck, Trash2 } from 'lucide-react'
+import { defaultAIStatus, registerOmniRouteKey, isDefaultAIProvider } from '../lib/ai/omniroute'
 
 const PROVIDER_KINDS: { value: AIProviderKind; label: string }[] = [
   { value: 'openai', label: 'OpenAI' },
@@ -31,9 +32,14 @@ export function SettingsPage() {
   const [providerKind, setProviderKind] = useState<AIProviderKind>('openai')
   const [baseUrl, setBaseUrl] = useState('')
   const [usage, setUsage] = useState<{ tokens: number; cost: number; calls: number; cached: number } | null>(null)
+  const [defaultStatus, setDefaultStatus] = useState<'online' | 'offline'>('offline')
 
   useEffect(() => {
     void loadProviders()
+    void defaultAIStatus().then(setDefaultStatus)
+    const timer = setInterval(() => {
+      void defaultAIStatus().then(setDefaultStatus)
+    }, 4000)
     void (async () => {
       const rows = await queryAll<{ tokens: number; cost: number; calls: number; cached: number }>(
         `SELECT COALESCE(SUM(tokens_in + tokens_out),0) AS tokens,
@@ -44,6 +50,7 @@ export function SettingsPage() {
       )
       if (rows[0]) setUsage(rows[0])
     })()
+    return () => clearInterval(timer)
   }, [loadProviders])
 
   const addProvider = async () => {
@@ -55,6 +62,7 @@ export function SettingsPage() {
       base_url: baseUrl.trim() || undefined,
       enabled: true,
     })
+    if (providerKind !== 'custom') void registerOmniRouteKey(providerKind, apiKey.trim())
     setApiKey('')
     setBaseUrl('')
   }
@@ -66,38 +74,57 @@ export function SettingsPage() {
         {/* AI */}
         <Card>
           <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <KeyRound size={13} className="text-sky-500" /> AI Providers
-            </CardTitle>
+            <div>
+              <CardTitle className="flex items-center gap-2">
+                <KeyRound size={13} className="text-sky-500" /> AI Providers
+              </CardTitle>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                Deniz includes a built-in Default AI provider so you can study your documents immediately without configuration. You can also connect your own API keys below anytime.
+              </p>
+            </div>
           </CardHeader>
           <CardBody className="space-y-4">
-            {providers.map((p) => (
-              <div key={p.id} className="flex items-center gap-3 rounded-lg border border-slate-100 p-3 dark:border-slate-700">
-                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-500/10 font-mono text-[10px] font-bold uppercase text-sky-600 dark:text-sky-400">
-                  {p.kind.slice(0, 3)}
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="text-[13px] font-medium">{p.name}</div>
-                  <div className="text-[11px] text-slate-400">
-                    {p.kind} · key {p.api_key ? `••••${p.api_key.slice(-4)}` : 'no key'}
-                    {activeProvider?.id === p.id && <span className="ml-2 text-emerald-500">active</span>}
+            {providers.map((p) => {
+              const isDefault = isDefaultAIProvider(p)
+              return (
+                <div key={p.id} className="flex items-center gap-3 rounded-lg border border-slate-100 p-3 dark:border-slate-700">
+                  <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-500/10 font-mono text-[10px] font-bold uppercase text-sky-600 dark:text-sky-400">
+                    {isDefault ? 'DEF' : p.kind.slice(0, 3)}
                   </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[13px] font-medium">{isDefault ? 'Deniz Default AI' : p.name}</span>
+                      {isDefault && (
+                        <span className="rounded bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-sky-600 dark:text-sky-400">
+                          Built-in
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      {isDefault
+                        ? `Ready to study · ${defaultStatus === 'online' ? 'Active' : 'Initializing…'}`
+                        : `${p.kind} · key ${p.api_key ? `••••${p.api_key.slice(-4)}` : 'no key'}`}
+                      {activeProvider?.id === p.id && <span className="ml-2 font-medium text-emerald-500">active</span>}
+                    </div>
+                  </div>
+                  <Button variant="ghost" size="sm" onClick={() => activateProvider(p.id)}>
+                    Set active
+                  </Button>
+                  {!isDefault && (
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="text-slate-300 hover:text-rose-500"
+                      onClick={async () => {
+                        await deleteProvider(p.id)
+                      }}
+                    >
+                      <Trash2 size={13} />
+                    </Button>
+                  )}
                 </div>
-                <Button variant="ghost" size="sm" onClick={() => activateProvider(p.id)}>
-                  Set active
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="text-slate-300 hover:text-rose-500"
-                  onClick={async () => {
-                    await deleteProvider(p.id)
-                  }}
-                >
-                  <Trash2 size={13} />
-                </Button>
-              </div>
-            ))}
+              )
+            })}
 
             <div className="space-y-3 rounded-lg border border-dashed border-slate-200 p-3 dark:border-slate-700">
               <div className="grid grid-cols-2 gap-3">

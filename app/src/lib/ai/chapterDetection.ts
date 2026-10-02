@@ -5,6 +5,7 @@
 import { queryAll, exec, genId, timestamp } from '../db'
 import { useAI } from '../../stores/useAI'
 import { detectChaptersAI, askAI } from './index'
+import { isOmniRouteProvider } from './omniroute'
 import { retrieveContext } from '../retrieval'
 import type { Document, DocumentPage, DetectedChapter } from '../../types'
 
@@ -16,12 +17,24 @@ export interface ChapterDetectionProgress {
 export async function detectDocumentChapters(
   documentId: string,
   onProgress?: (p: ChapterDetectionProgress) => void,
-): Promise<{ chapters: DetectedChapter[]; source: 'ai' | 'heuristic' }> {
+): Promise<{ chapters: DetectedChapter[]; source: 'ai' | 'heuristic' | 'existing' }> {
   onProgress?.({ stage: 'Reading document pages…', progress: 0.15 })
 
   const docs = await queryAll<Document>('SELECT * FROM documents WHERE id = ?1', [documentId])
   const doc = docs[0]
   if (!doc) throw new Error('Document not found')
+
+  // If the parsers already recovered a real outline (PDF bookmarks, the EPUB
+  // navigation document, DOCX heading styles), that structure is authoritative
+  // and must not be replaced by AI guesses.
+  const existing = await queryAll<{ count: number }>(
+    'SELECT COUNT(*) AS count FROM document_sections WHERE document_id = ?1',
+    [documentId],
+  )
+  if ((existing[0]?.count ?? 0) > 0) {
+    onProgress?.({ stage: 'Using the document’s own contents', progress: 1 })
+    return { chapters: [], source: 'existing' }
+  }
 
   // Fetch the first 25 pages (where table of contents and preface typically live)
   const frontPages = await queryAll<DocumentPage>(
@@ -59,7 +72,7 @@ export async function detectDocumentChapters(
   let detectedChapters: DetectedChapter[] = []
   let detectionSource: 'ai' | 'heuristic' = 'heuristic'
 
-  if (activeProvider && activeProvider.enabled && activeProvider.api_key) {
+  if (activeProvider && activeProvider.enabled && (isOmniRouteProvider(activeProvider) || activeProvider.api_key)) {
     onProgress?.({ stage: 'AI is analyzing book structure and chapters…', progress: 0.4 })
 
     try {
@@ -133,7 +146,9 @@ ${pageSnippets.slice(0, 24000)}`
 }
 
 async function saveChaptersToDatabase(documentId: string, chapters: DetectedChapter[]): Promise<void> {
-  // Clear previous sections and AI concepts for this document
+  // Only ever reached when the document has no sections yet (see the guard in
+  // detectDocumentChapters), so this clears a previous detection run rather
+  // than a real parsed outline.
   await exec('DELETE FROM document_sections WHERE document_id = ?1', [documentId])
   await exec('DELETE FROM concepts WHERE document_id = ?1', [documentId])
 
@@ -190,10 +205,16 @@ async function saveChaptersToDatabase(documentId: string, chapters: DetectedChap
   await exec('UPDATE documents SET updated_at = ?1, chapters_done = 0 WHERE id = ?2', [timestamp(), documentId])
 }
 
-function extractChaptersHeuristic(pages: DocumentPage[], _docTitle: string, totalPages: number): DetectedChapter[] {
+/**
+ * Deterministic fallback used only when there is no AI provider. It reports
+ * chapters it can actually see in the text and never invents topics: a made-up
+ * "Optimization & Analysis" heading would send the reader to a page that has
+ * nothing to do with it.
+ */
+function extractChaptersHeuristic(pages: DocumentPage[], _docTitle: string, _totalPages: number): DetectedChapter[] {
   const chapters: DetectedChapter[] = []
   const chapterRegex = /^(?:chapter|part|unit|module)\s*([0-9ivxlcdm]+)?[:.\s\-–—]*(.*)$/i
-  const subtopicRegex = /^([0-9]+\.[0-9]+)\s*[:.\s\-–—]*(.*)$/i
+  const subtopicRegex = /^(\d+\.\d+)\s*[:.\s\-–—]*(.*)$/i
 
   let currentChapter: DetectedChapter | null = null
 
@@ -229,7 +250,7 @@ function extractChaptersHeuristic(pages: DocumentPage[], _docTitle: string, tota
               title: subTitle,
               start_page: page.page_number,
               explanation: `Exploration of ${subTitle} as covered in ${currentChapter.title}.`,
-              key_points: [`Introduction to ${subTitle}`, `Core principles and applications`],
+              key_points: [],
             })
           }
         }
@@ -237,69 +258,8 @@ function extractChaptersHeuristic(pages: DocumentPage[], _docTitle: string, tota
     }
   }
 
-  // If no chapters were found, create structured chapters from content partitions
-  if (chapters.length === 0) {
-    const partCount = Math.max(2, Math.min(6, Math.ceil(totalPages / 15)))
-    const pagesPerPart = Math.ceil(totalPages / partCount)
-
-    for (let i = 0; i < partCount; i++) {
-      const startP = i * pagesPerPart + 1
-      const endP = Math.min(totalPages, (i + 1) * pagesPerPart)
-      const partNum = i + 1
-
-      chapters.push({
-        chapter_number: partNum,
-        title: partNum === 1 ? 'Foundations & Overview' : `Part ${partNum}: Core Concepts`,
-        start_page: startP,
-        end_page: endP,
-        subtopics: [
-          {
-            title: `Introduction & Fundamentals`,
-            start_page: startP,
-            explanation: `Key introductory concepts and theoretical framework presented in this section of the material.`,
-            key_points: ['Foundational concepts', 'Overview of primary methodologies'],
-          },
-          {
-            title: `Mechanisms & Application`,
-            start_page: Math.min(totalPages, startP + 4),
-            explanation: `Detailed breakdown of how the mechanisms work in practice and their practical implementations.`,
-            key_points: ['Step-by-step methodology', 'Practical considerations and examples'],
-          },
-          {
-            title: `Optimization & Analysis`,
-            start_page: Math.min(totalPages, startP + 8),
-            explanation: `Techniques for optimizing systems, evaluating trade-offs, and critical analysis.`,
-            key_points: ['Performance improvements', 'Evaluation and trade-off analysis'],
-          },
-        ],
-      })
-    }
-  }
-
-  // Ensure each chapter has at least 2 subtopics
   for (const ch of chapters) {
-    if (ch.subtopics.length === 0) {
-      ch.subtopics.push(
-        {
-          title: `Background & Motivation`,
-          start_page: ch.start_page,
-          explanation: `Contextual background and core motivation for ${ch.title}.`,
-          key_points: ['Historical context', 'Primary problem statement'],
-        },
-        {
-          title: `Core Principles & Formulation`,
-          start_page: ch.start_page ? ch.start_page + 2 : undefined,
-          explanation: `Mathematical or conceptual formulation and execution of ${ch.title}.`,
-          key_points: ['Primary mechanisms', 'Key variables and interactions'],
-        },
-        {
-          title: `Practical Optimization & Best Practices`,
-          start_page: ch.start_page ? ch.start_page + 5 : undefined,
-          explanation: `Methods for optimizing performance and applying ${ch.title} in real-world scenarios.`,
-          key_points: ['Optimization strategies', 'Common pitfalls and edge cases'],
-        },
-      )
-    }
+    if (!ch.end_page) ch.end_page = _totalPages
   }
 
   return chapters

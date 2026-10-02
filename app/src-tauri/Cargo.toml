@@ -1,6 +1,6 @@
 [package]
 name = "deniz"
-version = "0.1.0"
+version = "0.3.0"
 description = "Deniz — AI Learning Workspace"
 edition = "2021"
 

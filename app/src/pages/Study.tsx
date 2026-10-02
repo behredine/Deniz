@@ -12,6 +12,7 @@ import { generateComprehensionCheck } from '../lib/ai'
 import { useAI } from '../stores/useAI'
 import { persistQuiz } from '../lib/learning'
 import { Button } from '../components/ui/button'
+import { BackButton } from '../components/layout/BackButton'
 import { Outline } from '../components/reader/Outline'
 import { PdfView } from '../components/reader/PdfView'
 import { TextView } from '../components/reader/TextView'
@@ -243,6 +244,7 @@ export function StudyPage({ documentId }: { documentId: string }) {
 
         {/* Floating Zen Header */}
         <header className="fixed top-3 left-1/2 -translate-x-1/2 z-40 flex items-center gap-1.5 sm:gap-2 rounded-lg border border-slate-200/80 bg-white/92 px-3 py-1.5 shadow-lg shadow-slate-950/10 backdrop-blur-md transition-all dark:border-slate-800/80 dark:bg-[#071322]/92">
+          <BackButton className="h-7 w-7 rounded-full" />
           <div className="flex items-center gap-1.5 min-w-0 pr-1">
             <BookOpen size={13} className="shrink-0 text-teal-700 dark:text-teal-300" />
             <span className="max-w-[140px] sm:max-w-[220px] truncate text-[12px] font-semibold tracking-tight">
@@ -294,8 +296,8 @@ export function StudyPage({ documentId }: { documentId: string }) {
               void toggleFullscreen(false)
               app.setRoute({ name: 'map', documentId: document.id })
             }}
-            title="Knowledge Map (Ctrl+Shift+M)"
-            aria-label="Knowledge Map"
+            title="Smart Contents (Ctrl+Shift+M)"
+            aria-label="Smart Contents"
           >
             <Brain size={13} />
           </Button>
@@ -436,6 +438,7 @@ export function StudyPage({ documentId }: { documentId: string }) {
     <div className="flex h-full w-full flex-col bg-slate-100 dark:bg-slate-950">
       {/* Compressed toolbar */}
       <div className="flex h-10 shrink-0 items-center gap-1.5 border-b border-slate-200 bg-white px-2.5 dark:border-slate-800 dark:bg-slate-900">
+        <BackButton className="h-7 w-7" />
         <Button
           variant="ghost"
           size="icon"
@@ -470,7 +473,7 @@ export function StudyPage({ documentId }: { documentId: string }) {
           <Button variant="ghost" size="icon" onClick={() => app.setRoute({ name: 'quizzes', documentId: document.id })} title="Quick quiz">
             <ListChecks size={14} />
           </Button>
-          <Button variant="ghost" size="icon" onClick={() => app.setRoute({ name: 'map', documentId: document.id })} title="Knowledge map (Ctrl+Shift+M)">
+          <Button variant="ghost" size="icon" onClick={() => app.setRoute({ name: 'map', documentId: document.id })} title="Smart contents (Ctrl+Shift+M)">
             <Brain size={14} />
           </Button>
           <Button

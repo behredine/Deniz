@@ -1,5 +1,6 @@
 pub mod db;
 pub mod helpers;
+pub mod sidecar;
 
 use db::Db;
 
@@ -29,6 +30,8 @@ pub fn run() {
                 .unwrap_or_else(|_| std::path::PathBuf::from("."));
             let db = Db::open(&app_dir)?;
             app.manage(AppState { db });
+            app.manage(sidecar::SidecarState::new());
+            sidecar::start(&app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -48,9 +51,16 @@ pub fn run() {
             db::commands::study::get_progress,
             db::commands::study::get_weak_concepts,
             db::commands::study::record_learning_evidence,
+            sidecar::register_omniroute_key,
+            sidecar::check_omniroute_status,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building application")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit) {
+                sidecar::stop(app);
+            }
+        });
 }
 
 // Re-export shared helper types for command modules.

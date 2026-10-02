@@ -12,6 +12,7 @@ import { Button } from '../ui/button'
 import { X, Send, Loader2, ChevronDown } from 'lucide-react'
 import { clsx } from 'clsx'
 import { WaterWaveMark } from '../ui/WaterWaveMark'
+import { FormattedMessage } from './FormattedMessage'
 
 const QUICK_ACTIONS = [
   'Explain this simply',
@@ -32,6 +33,7 @@ export function TutorPanel({ onClose }: { onClose: () => void }) {
   const [contextText, setContextText] = useState('')
   const [selectedText, setSelectedText] = useState<string | null>(null)
   const [showContext, setShowContext] = useState(false)
+  const [thinkingPhase, setThinkingPhase] = useState<'retrieving' | 'answering' | null>(null)
   const [error, setError] = useState<string | null>(null)
   const endRef = useRef<HTMLDivElement>(null)
 
@@ -54,28 +56,45 @@ export function TutorPanel({ onClose }: { onClose: () => void }) {
     const convId = activeConversationId ?? crypto.randomUUID()
     if (!activeConversationId) await openConversation(convId)
 
+    // Immediate responsiveness: clear input, post user message immediately
+    setInput('')
+    const currentSelection = selectedText
+    setSelectedText(null)
+    setThinking(true)
+    setThinkingPhase('retrieving')
+
     const section = document ? currentSection() : undefined
 
-    const ctx = await retrieveContext({
-      documentId: document.id,
-      pageNumber: pageNumber || document.last_page,
-      selectedText: selectedText ?? section?.selected,
-      query: trimmed,
-      maxChunks: 6,
+    let aiContext: AIContext | undefined
+    try {
+      const ctx = await retrieveContext({
+        documentId: document.id,
+        pageNumber: pageNumber || document.last_page,
+        selectedText: currentSelection ?? section?.selected,
+        query: trimmed,
+        maxChunks: 6,
+      })
+
+      aiContext = {
+        document_id: document.id,
+        page_number: pageNumber || document.last_page,
+        selected_text: currentSelection ?? undefined,
+        section_title: section?.title,
+        chunks: ctx.chunks,
+      }
+      setContextText(describeContext(aiContext))
+    } catch (retrieveErr) {
+      console.warn('Context retrieval notice:', retrieveErr)
+    }
+
+    await addMessage({
+      conversation_id: convId,
+      role: 'user',
+      content: trimmed,
+      context_json: aiContext ? JSON.stringify(aiContext) : undefined,
     })
 
-    const aiContext: AIContext = {
-      document_id: document.id,
-      page_number: pageNumber || document.last_page,
-      selected_text: selectedText ?? undefined,
-      section_title: section?.title,
-      chunks: ctx.chunks,
-    }
-    setThinking(true)
-    setContextText(describeContext(aiContext))
-    await addMessage({ conversation_id: convId, role: 'user', content: trimmed, context_json: JSON.stringify(aiContext) })
-    setInput('')
-    setSelectedText(null)
+    setThinkingPhase('answering')
 
     try {
       const res = await askAI(
@@ -106,6 +125,7 @@ export function TutorPanel({ onClose }: { onClose: () => void }) {
       })
     } finally {
       setThinking(false)
+      setThinkingPhase(null)
     }
   }
 
@@ -210,22 +230,33 @@ export function TutorPanel({ onClose }: { onClose: () => void }) {
           <div
             key={m.id}
             className={clsx(
-              'max-w-[92%] rounded-xl px-3 py-2 text-[13px] leading-relaxed shadow-sm',
+              'max-w-[94%] rounded-xl px-3.5 py-2.5 text-[13px] leading-relaxed shadow-xs transition-all',
               m.role === 'user'
                 ? 'ml-auto bg-slate-800 text-white shadow-sm dark:bg-slate-700'
-                : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200',
+                : 'border border-slate-200/70 bg-slate-50/90 text-slate-800 shadow-xs dark:border-slate-700/60 dark:bg-slate-800 dark:text-slate-200',
             )}
           >
-            <div className="whitespace-pre-wrap">{m.content}</div>
+            {m.role === 'assistant' ? (
+              <FormattedMessage content={m.content} />
+            ) : (
+              <div className="whitespace-pre-wrap">{m.content}</div>
+            )}
             {m.model && m.role === 'assistant' && (
-              <div className="mt-1 text-[10px] opacity-50">{m.model}</div>
+              <div className="mt-2 flex items-center justify-between border-t border-slate-200/60 pt-1 text-[10px] text-slate-400 dark:border-slate-700/50 dark:text-slate-500">
+                <span>{m.provider ? `${m.provider} • ` : ''}{m.model}</span>
+              </div>
             )}
           </div>
         ))}
 
         {thinking && (
-          <div className="flex items-center gap-2 text-[12px] text-slate-400">
-            <Loader2 size={13} className="animate-spin text-teal-600" /> Reading the relevant context…
+          <div className="flex items-center gap-2.5 rounded-xl border border-teal-100 bg-teal-50/70 px-3.5 py-2 text-[12px] text-teal-900 shadow-xs dark:border-teal-900/40 dark:bg-teal-950/30 dark:text-teal-200 animate-pulse">
+            <Loader2 size={13} className="animate-spin text-teal-600 dark:text-teal-400 shrink-0" />
+            <span className="font-medium">
+              {thinkingPhase === 'retrieving'
+                ? 'Gathering page context…'
+                : 'Deniz AI is answering…'}
+            </span>
           </div>
         )}
         {error && <div className="text-[12px] text-rose-500">{error}</div>}

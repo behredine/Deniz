@@ -3,6 +3,7 @@
 // Model routing decides which provider/model per operation.
 
 import type { AIProvider, AIProviderKind, ModelCapability } from '../../types'
+import { isDefaultAIProvider, isOmniRouteProvider } from './omniroute'
 
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant'
@@ -30,6 +31,8 @@ export interface ChatOptions {
   temperature?: number
   maxTokens?: number
   jsonMode?: boolean
+  /** Request timeout; long generations need more than the default. */
+  timeoutMs?: number
 }
 
 const OPENAI_URL = 'https://api.openai.com/v1'
@@ -37,6 +40,23 @@ const ANTHROPIC_URL = 'https://api.anthropic.com/v1'
 const GOOGLE_URL = 'https://generativelanguage.googleapis.com/v1beta'
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1'
 const GROQ_URL = 'https://api.groq.com/openai/v1'
+
+// Gemini retires model ids quickly (gemini-2.5-flash now 404s for new
+// projects) and serves per-model free-tier quotas, so a single hard-coded id
+// is not enough. GOOGLE_MODEL is the default; the rest of the chain is tried
+// in order when Google reports the model as gone, rate-limited, or overloaded.
+const GOOGLE_MODEL = 'gemini-3.8-flash'
+const GOOGLE_FALLBACK_MODELS = [
+  'gemini-3.8-flash',
+  'gemini-3.5-flash',
+  'gemini-3.6-flash',
+  'gemini-3.7-flash',
+  'gemini-flash-latest',
+]
+
+// Extra output budget reserved for Gemini's internal reasoning so short,
+// non-JSON answers are not truncated by finishReason: MAX_TOKENS.
+const GOOGLE_THINKING_HEADROOM = 2048
 
 function baseUrl(kind: AIProviderKind, custom?: string): string {
   if (custom) return custom.replace(/\/$/, '')
@@ -85,6 +105,11 @@ const mod = await import('@tauri-apps/plugin-http')
   const t = setTimeout(() => ctrl.abort(), timeoutMs)
   try {
     return await fetch(url, { ...init, signal: ctrl.signal })
+  } catch (error) {
+    if (url.startsWith('http://127.0.0.1:20128') || url.startsWith('http://localhost:20128')) {
+      throw new Error(`Deniz Default AI service is starting up or temporarily unavailable. Please retry in a moment. (${error instanceof Error ? error.message : String(error)})`)
+    }
+    throw error
   } finally {
     clearTimeout(t)
   }
@@ -92,7 +117,15 @@ const mod = await import('@tauri-apps/plugin-http')
 
 export async function createProvider(p: AIProvider): Promise<ProviderClient> {
   const base = baseUrl(p.kind, p.base_url)
-  const headers = () => ({ ...authHeader(p.kind, p.api_key), 'Content-Type': 'application/json' })
+  const omniRoute = isOmniRouteProvider(p)
+  const headers = () => ({
+    ...(p.api_key ? authHeader(p.kind, p.api_key) : {}),
+    'Content-Type': 'application/json',
+    ...(omniRoute ? {
+      'X-OmniRoute-Prompt-Compression': 'caveman',
+      'X-OmniRoute-Client': 'deniz-desktop',
+    } : {}),
+  })
 
   return {
     kind: p.kind,
@@ -132,77 +165,121 @@ export async function createProvider(p: AIProvider): Promise<ProviderClient> {
       }
 
       if (p.kind === 'google') {
-        const body = {
+        const system = messages.find((m) => m.role === 'system')?.content
+        const answerBudget = opts.maxTokens ?? 4096
+        const generationConfig: Record<string, unknown> = {
+          temperature: opts.temperature ?? 0.7,
+          // Gemini 3.x bills thinking tokens against maxOutputTokens, so a tight
+          // budget can be consumed before any answer is written. Structured
+          // output does not benefit from thinking, so it is switched off there
+          // and the remaining operations keep generous headroom.
+          maxOutputTokens: opts.jsonMode ? answerBudget : answerBudget + GOOGLE_THINKING_HEADROOM,
+        }
+        if (opts.jsonMode) {
+          generationConfig.responseMimeType = 'application/json'
+          generationConfig.thinkingConfig = { thinkingBudget: 0 }
+        }
+        const body: Record<string, unknown> = {
           contents: messages
             .filter((m) => m.role !== 'system')
             .map((m) => ({
               role: m.role === 'assistant' ? 'model' : 'user',
               parts: [{ text: m.content }],
             })),
-          generationConfig: {
-            temperature: opts.temperature ?? 0.7,
-            maxOutputTokens: opts.maxTokens ?? 4096,
-          },
+          generationConfig,
         }
-        if (opts.jsonMode) {
-          ;(body.generationConfig as Record<string, unknown>).responseMimeType = 'application/json'
+        if (system) body.systemInstruction = { parts: [{ text: system }] }
+
+        let lastError = ''
+        for (const model of googleModelChain(opts.model)) {
+          const res = await networkFetch(`${base}/models/${model}:generateContent`, {
+            method: 'POST',
+            headers: headers(),
+            body: JSON.stringify(body),
+          }, opts.timeoutMs)
+          if (res.ok) {
+            const json = (await res.json()) as {
+              candidates?: { content?: { parts?: { text?: string }[] } }[]
+              usageMetadata?: { promptTokenCount: number; candidatesTokenCount: number }
+            }
+            const text = json.candidates?.[0]?.content?.parts?.map((c) => c.text ?? '').join('') ?? ''
+            return {
+              text,
+              model,
+              provider: p.kind,
+              tokensIn: json.usageMetadata?.promptTokenCount ?? countTokens(messages.map((m) => m.content).join(' ')),
+              tokensOut: json.usageMetadata?.candidatesTokenCount ?? countTokens(text),
+              cached: false,
+              latencyMs: Date.now() - started,
+            }
+          }
+          lastError = await responseError(res)
+          if (!isRetryableGoogleStatus(res.status, lastError)) break
         }
-        const res = await networkFetch(`${base}/models/${opts.model}:generateContent`, {
-          method: 'POST',
-          headers: headers(),
-          body: JSON.stringify(body),
-        })
-        if (!res.ok) throw new Error(await responseError(res))
-        const json = (await res.json()) as {
-          candidates?: { content?: { parts?: { text?: string }[] } }[]
-          usageMetadata?: { promptTokenCount: number; candidatesTokenCount: number }
-        }
-        const text = json.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? ''
-        return {
-          text,
-          model: opts.model,
-          provider: p.kind,
-          tokensIn: json.usageMetadata?.promptTokenCount ?? countTokens(messages.map((m) => m.content).join(' ')),
-          tokensOut: json.usageMetadata?.candidatesTokenCount ?? countTokens(text),
-          cached: false,
-          latencyMs: Date.now() - started,
-        }
+        throw new Error(lastError || 'Gemini request failed')
       }
 
+
       // OpenAI-compatible (openai, openrouter, groq, custom).
-      const body: Record<string, unknown> = {
-        model: opts.model,
-        messages,
-        temperature: opts.temperature ?? 0.7,
-        max_tokens: opts.maxTokens ?? 4096,
+      let initialModel = opts.model || (isDefaultAIProvider(p) ? GOOGLE_MODEL : openAIModelFor(p.kind))
+      if (isDefaultAIProvider(p)) {
+        if (!opts.model || opts.model === 'auto' || opts.model === 'gpt-4o-mini' || opts.model.includes('gemini-2.5')) {
+          initialModel = GOOGLE_MODEL
+        }
+      } else if (initialModel.includes('gemini-2.5-flash')) {
+        initialModel = initialModel.replace('gemini-2.5-flash', GOOGLE_MODEL)
       }
-      if (opts.jsonMode) body.response_format = { type: 'json_object' }
-      const res = await networkFetch(`${base}/chat/completions`, {
-        method: 'POST',
-        headers: headers(),
-        body: JSON.stringify(body),
-      })
-      if (!res.ok) throw new Error(await responseError(res))
-      const json = (await res.json()) as {
-        choices?: { message?: { content?: string } }[]
-        usage?: { prompt_tokens: number; completion_tokens: number }
+
+      const candidateModels = isDefaultAIProvider(p)
+        ? ['deniz-study', initialModel, ...GOOGLE_FALLBACK_MODELS.filter((m) => m !== initialModel), 'gemini-3.1-flash-lite-preview']
+        : [initialModel]
+
+      let lastError = ''
+      for (const model of candidateModels) {
+        const body: Record<string, unknown> = {
+          model,
+          messages,
+          temperature: opts.temperature ?? 0.7,
+          max_tokens: opts.maxTokens ?? 4096,
+        }
+        if (opts.jsonMode) body.response_format = { type: 'json_object' }
+        try {
+          const res = await networkFetch(`${base}/chat/completions`, {
+            method: 'POST',
+            headers: headers(),
+            body: JSON.stringify(body),
+          })
+          if (res.ok) {
+            const json = (await res.json()) as {
+              choices?: { message?: { content?: string } }[]
+              usage?: { prompt_tokens: number; completion_tokens: number }
+            }
+            const text = json.choices?.[0]?.message?.content ?? ''
+            const cached = json.usage
+              ? (json.usage as unknown as { prompt_tokens_details?: { cached_tokens?: number } })
+                  .prompt_tokens_details?.cached_tokens
+                ? true
+                : false
+              : false
+            return {
+              text,
+              model,
+              provider: p.kind,
+              tokensIn: json.usage?.prompt_tokens ?? countTokens(messages.map((m) => m.content).join(' ')),
+              tokensOut: json.usage?.completion_tokens ?? countTokens(text),
+              cached,
+              latencyMs: Date.now() - started,
+            }
+          }
+          lastError = await responseError(res)
+          if (res.status === 400 && !lastError.includes('not supported') && !lastError.includes('is no longer available')) {
+            break
+          }
+        } catch (fetchErr) {
+          lastError = fetchErr instanceof Error ? fetchErr.message : String(fetchErr)
+        }
       }
-      const text = json.choices?.[0]?.message?.content ?? ''
-      const cached = json.usage
-        ? (json.usage as unknown as { prompt_tokens_details?: { cached_tokens?: number } })
-            .prompt_tokens_details?.cached_tokens
-          ? true
-          : false
-        : false
-      return {
-        text,
-        model: opts.model,
-        provider: p.kind,
-        tokensIn: json.usage?.prompt_tokens ?? countTokens(messages.map((m) => m.content).join(' ')),
-        tokensOut: json.usage?.completion_tokens ?? countTokens(text),
-        cached,
-        latencyMs: Date.now() - started,
-      }
+      throw new Error(lastError || 'Default AI request failed')
     },
   }
 }
@@ -222,7 +299,7 @@ function openAIModelFor(kind: AIProviderKind): string {
     case 'anthropic':
       return 'claude-sonnet-4-5'
     case 'google':
-      return 'gemini-2.5-flash'
+      return GOOGLE_MODEL
     case 'openrouter':
       return 'openai/gpt-4o-mini'
     case 'groq':
@@ -231,6 +308,47 @@ function openAIModelFor(kind: AIProviderKind): string {
       return 'gpt-4o-mini'
   }
 }
+
+// Accepts "gemini-3.5-flash", "models/gemini-3.5-flash" or a bare id and
+// returns the id the generateContent URL expects.
+function normalizeGoogleModel(model: string): string {
+  const stripped = model.trim().replace(/^models\//, '')
+  if (
+    stripped === 'gemini-2.5-flash' ||
+    stripped === 'gemini-2.5-flash-lite' ||
+    stripped === 'gemini-1.5-flash' ||
+    stripped === 'gemini-1.5-pro' ||
+    stripped === 'gemini-2.0-flash'
+  ) {
+    return GOOGLE_MODEL
+  }
+  return stripped || GOOGLE_MODEL
+}
+
+// Model ids to try, in order, starting with whatever the caller asked for.
+function googleModelChain(model: string): string[] {
+  const primary = normalizeGoogleModel(model) || GOOGLE_MODEL
+  return [primary, ...GOOGLE_FALLBACK_MODELS.filter((m) => m !== primary)]
+}
+
+// Google returns 404 once a model is retired, 429 when the per-model free-tier
+// quota is spent, and 503 under load. All three are worth a retry on a
+// different model; 400/401/403 mean the request or the key is wrong.
+function isRetryableGoogleStatus(status: number, message?: string): boolean {
+  if (status === 404 || status === 429 || status === 500 || status === 503) return true
+  if (
+    status === 400 &&
+    message &&
+    (message.includes('no longer available') ||
+      message.includes('not supported') ||
+      message.includes('deprecated') ||
+      message.includes('gemini-2.5-flash'))
+  ) {
+    return true
+  }
+  return false
+}
+
 
 // ── Model registry ──────────────────────────────────────────────
 // These are routing defaults, kept in the registry so they can be
@@ -287,10 +405,10 @@ export const MODEL_REGISTRY: ModelCapability[] = [
   },
   {
     id: 'google-flash',
-    model: 'gemini-2.5-flash',
+    model: GOOGLE_MODEL,
     provider: 'google',
     context_window: 1000000,
-    max_output: 8192,
+    max_output: 65536,
     cost_per_mtok_in: 0.3,
     cost_per_mtok_out: 2.5,
     quality: 4,

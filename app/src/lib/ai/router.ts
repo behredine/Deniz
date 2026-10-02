@@ -34,9 +34,9 @@ const OPERATION_TIERS: Record<AIOperation, TierSpec> = {
 }
 
 const TIER_MODEL_PREFERENCE: Record<'fast' | 'medium' | 'high', string[]> = {
-  fast: ['gpt-4o-mini', 'claude-haiku-4-5', 'gemini-2.5-flash', 'llama-3.3-70b-versatile'],
-  medium: ['gpt-4o-mini', 'claude-haiku-4-5', 'gemini-2.5-flash', 'claude-sonnet-4-5'],
-  high: ['claude-sonnet-4-5', 'gpt-4o', 'gemini-2.5-flash'],
+  fast: ['gpt-4o-mini', 'claude-haiku-4-5', 'gemini-3.8-flash', 'llama-3.3-70b-versatile'],
+  medium: ['gpt-4o-mini', 'claude-haiku-4-5', 'gemini-3.8-flash', 'claude-sonnet-4-5'],
+  high: ['claude-sonnet-4-5', 'gpt-4o', 'gemini-3.8-flash'],
 }
 
 export function pickModel(op: AIOperation, providerKind: AIProviderKind, override?: string): RoutingDecision {
@@ -47,7 +47,7 @@ export function pickModel(op: AIOperation, providerKind: AIProviderKind, overrid
   })
   return {
     providerKind,
-    model: modelId ?? MODEL_REGISTRY.find((r) => r.provider === providerKind)?.model ?? 'gpt-4o-mini',
+    model: modelId ?? MODEL_REGISTRY.find((r) => r.provider === providerKind)?.model ?? (providerKind === 'custom' ? 'gemini-3.8-flash' : 'gpt-4o-mini'),
     tier: spec.tier,
     maxChunks: spec.maxChunks,
     maxContextChars: spec.maxContextChars,

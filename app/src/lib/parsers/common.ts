@@ -95,6 +95,24 @@ export function buildChunks(
 
 export { clean, countWords }
 
+/**
+ * Normalises a heading line: strips dot leaders and any trailing page number,
+ * so a heading copied out of a printed contents page reads cleanly. Shared by
+ * the text heuristic and the EPUB/DOCX parsers so titles stay consistent.
+ */
+export function cleanHeadingText(raw: string): string {
+  return raw
+    .replace(/[.…·]{2,}\s*(?:\d{1,4}|[ivxlcdm]{1,7})\s*$/i, '')
+    .replace(/[.…·]\s*\d{1,4}\s*$/, '')
+    .replace(/[.…·]{2,}/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+}
+
+/**
+ * Last-resort structure for formats with no real outline (plain text, or a PDF
+ * with no bookmarks). Reads headings out of the page text.
+ */
 export function inferSections(
   pages: ParsedPage[],
 ): { sections: ParsedSection[]; pageToSection: Map<number, string> } {
@@ -102,36 +120,60 @@ export function inferSections(
   const pageToSection = new Map<number, string>()
 
   const headingRe = /^(chapter|part|section|unit|[0-9]+(\.[0-9]+)*)[\s.\-–:]*\s*(.{2,120})$/i
+  const numberedRe = /^\d+(?:\.\d+)+\s+.{2,120}$/
+  const chapterWordRe = /^(chapter|part|unit|module|introduction|preface|conclusion|appendix|references|summary|bibliography|glossary|foreword|acknowledg)\b/i
+  const numberedHeadingRe = /^\d+\s+[A-Z][^.!?]{3,90}$/
 
-  for (let i = 0; i < pages.length; i++) {
-    const page = pages[i]
+  for (const page of pages) {
     const text = clean(page.text)
-    const lines = text.split('\n').map((l) => l.trim())
-    // Heuristic: a heading near the top of a page or a short line matching
-    // chapter/part/numbering pattern.
-    for (let li = 0; li < Math.min(lines.length, 6); li++) {
+    const lines = text.split('\n').map((line) => line.trim())
+
+    // Scan the whole page, not just its opening lines: chapters often start
+    // mid-page and a page can carry several headings.
+    for (let li = 0; li < lines.length; li++) {
       const line = lines[li]
       if (!line || line.length > 120) continue
-      const m = line.match(headingRe)
-      const singleShortTitle = line.length < 60 && countWords(line) < 8 && !line.endsWith('.')
-      if (m || singleShortTitle) {
-        const isChapter = /^(chapter|part|unit|[\d]+)\b/i.test(line)
-        const title = m ? (m[2] || line) : line
-        const level = isChapter ? 1 : line.startsWith(String.fromCharCode(48)) ? 2 : m && /[a-z]/.test(m[1]) ? 2 : 1
-        const sec: ParsedSection = {
-          title,
-          level,
-          depth: level,
-          start_page: page.page_number,
-          order_index: sections.length,
-          start_offset: i,
-          end_offset: i,
-          word_count: 0,
-        }
-        pageToSection.set(page.page_number, title)
-        sections.push(sec)
-        break
+
+      // A heading must be followed by prose or another heading; a short line in
+      // the middle of a paragraph is body text, not a heading.
+      const next = lines.slice(li + 1).find((candidate) => candidate.length > 0)
+      const isLastLine = !next
+      const sentenceLike = /[.!?]\s*$/.test(line) && !headingRe.test(line) && !numberedRe.test(line)
+      if (sentenceLike) continue
+      // Headings are sparse; cap them per page so body text is not promoted.
+      if (sections.filter((s) => s.start_page === page.page_number).length >= 4) break
+
+      const explicit = headingRe.test(line)
+      const numbered = numberedRe.test(line)
+      const chapterWord = chapterWordRe.test(line)
+      const shortTitle = !explicit && !numbered && line.length < 60 && countWords(line) < 8
+      if (!explicit && !numbered && !chapterWord && !shortTitle) continue
+      // A bare short line only counts when it opens the page or follows a gap.
+      if (shortTitle && li > 3 && !isLastLine && lines[li - 1]?.length) continue
+      if (numberedHeadingRe.test(line) && !chapterWord) continue
+      if (/^\d+\s*$/.test(line)) continue
+
+      // Keep the whole heading line: "Chapter 1: Real Opening" is the title a
+      // reader expects, not just the trailing text after the number.
+      const title = cleanHeadingText(line)
+      if (title.length < 3) continue
+      if (sections.some((s) => s.start_page === page.page_number && s.title.toLowerCase() === title.toLowerCase())) {
+        continue
       }
+
+      const isChapter = chapterWord || (explicit && !numbered) || numberedHeadingRe.test(line)
+      const level = isChapter ? 1 : 2
+      sections.push({
+        title,
+        level,
+        depth: level,
+        start_page: page.page_number,
+        order_index: sections.length,
+        start_offset: page.page_number,
+        end_offset: page.page_number,
+        word_count: 0,
+      })
+      pageToSection.set(page.page_number, title)
     }
   }
 
@@ -164,8 +206,7 @@ export function inferSections(
   const stack: ParsedSection[] = []
   for (const s of sections) {
     while (stack.length && stack[stack.length - 1].level >= s.level) stack.pop()
-    if (stack.length) s.parent_id = stack[stack.length - 1].title
-    else s.parent_id = undefined
+    s.parent_id = stack.length ? stack[stack.length - 1].title : undefined
     stack.push(s)
   }
 

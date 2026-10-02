@@ -4,6 +4,7 @@
 import { create } from 'zustand'
 import type { AIProvider, Conversation, Message } from '../types'
 import { exec, queryAll } from '../lib/db'
+import { defaultAIProvider, isDefaultAIProvider } from '../lib/ai/omniroute'
 
 interface AIState {
   providers: AIProvider[]
@@ -38,10 +39,14 @@ export const useAI = create<AIState>((set, get) => ({
     const rows = await queryAll<Omit<AIProvider, 'enabled'> & { enabled: number }>(
       'SELECT * FROM ai_providers ORDER BY created_at',
     )
-    const providers = rows.map((r) => ({ ...r, enabled: r.enabled === 1 }))
-    set({ providers })
-    const active = providers.find((p) => p.enabled) ?? providers[0] ?? null
-    set({ activeProvider: active })
+    const storedProviders = rows.map((r) => ({ ...r, enabled: r.enabled === 1 }))
+    const activeStored = storedProviders.find((p) => p.enabled)
+    const active = activeStored ?? defaultAIProvider
+    const providers = [
+      { ...defaultAIProvider, enabled: !activeStored },
+      ...storedProviders.filter((p) => !isDefaultAIProvider(p)),
+    ]
+    set({ providers, activeProvider: active })
   },
 
   saveProvider: async (p) => {
@@ -62,7 +67,11 @@ export const useAI = create<AIState>((set, get) => ({
   },
 
   activateProvider: async (id) => {
-    await exec('UPDATE ai_providers SET enabled = CASE WHEN id = ?1 THEN 1 ELSE 0 END', [id])
+    if (isDefaultAIProvider({ id } as AIProvider)) {
+      await exec('UPDATE ai_providers SET enabled = 0')
+    } else {
+      await exec('UPDATE ai_providers SET enabled = CASE WHEN id = ?1 THEN 1 ELSE 0 END', [id])
+    }
     await get().loadProviders()
   },
 

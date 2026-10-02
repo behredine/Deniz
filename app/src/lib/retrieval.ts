@@ -13,6 +13,99 @@ export interface RetrievedContext {
   chunks: string[]
 }
 
+export interface NodeCitation {
+  page: number
+  excerpt: string
+}
+
+export interface NodeContext {
+  chunks: string[]
+  citations: NodeCitation[]
+  startPage?: number
+  endPage?: number
+}
+
+// Retrieval deliberately stays inside the selected node's page range. This is
+// used by the Knowledge Map drawer so node questions cannot silently broaden
+// into whole-book retrieval.
+export async function retrieveNodeContext(opts: {
+  documentId: string
+  startPage?: number
+  endPage?: number
+  sectionId?: string
+  query?: string
+  maxPages?: number
+}): Promise<NodeContext> {
+  const limit = opts.maxPages ?? 12
+
+  // An entry whose structure came from the AI's knowledge of the book has no
+  // page range, so scoping to pages 1-12 would miss the chapter entirely. In
+  // that case search the whole document by the caller's keywords instead.
+  if (opts.startPage === undefined) {
+    return retrieveWithoutPageRange(opts, limit)
+  }
+
+  const start = Math.max(1, opts.startPage)
+  const end = Math.max(start, opts.endPage ?? start + 8)
+  const pages = await queryAll<{ page_number: number; text: string }>(
+    'SELECT page_number, text FROM document_pages WHERE document_id = ?1 AND page_number BETWEEN ?2 AND ?3 ORDER BY page_number LIMIT ?4',
+    [opts.documentId, start, end, limit],
+  )
+  const queryWords = (opts.query ?? '').toLowerCase().split(/\s+/).filter((word) => word.length > 3)
+  const ranked = [...pages].sort((a, b) => {
+    const score = (text: string) => queryWords.reduce((n, word) => n + (text.toLowerCase().includes(word) ? 1 : 0), 0)
+    return score(b.text) - score(a.text) || a.page_number - b.page_number
+  })
+  const selected = ranked.slice(0, limit)
+  const citations = selected.map((page) => ({
+    page: page.page_number,
+    excerpt: page.text.replace(/\s+/g, ' ').trim().slice(0, 360),
+  }))
+  return {
+    chunks: selected.map((page) => `[Page ${page.page_number}]\n${page.text.slice(0, 5200)}`),
+    citations,
+    startPage: start,
+    endPage: end,
+  }
+}
+
+/**
+ * Whole-document keyword search used when an entry has no page range. Falls
+ * back to reading from the front so the model is never given nothing.
+ */
+async function retrieveWithoutPageRange(
+  opts: { documentId: string; query?: string },
+  limit: number,
+): Promise<NodeContext> {
+  const words = Array.from(
+    new Set((opts.query ?? '').toLowerCase().split(/\s+/).filter((word) => word.length > 3)),
+  ).slice(0, 6)
+
+  let pages: { page_number: number; text: string }[] = []
+  if (words.length) {
+    const where = words.map((_, index) => `text LIKE ?${index + 2}`).join(' OR ')
+    pages = await queryAll<{ page_number: number; text: string }>(
+      `SELECT page_number, text FROM document_pages
+       WHERE document_id = ?1 AND (${where})
+       ORDER BY page_number LIMIT ?${words.length + 2}`,
+      [opts.documentId, ...words.map((word) => `%${word}%`), limit],
+    )
+  }
+  if (pages.length === 0) {
+    pages = await queryAll<{ page_number: number; text: string }>(
+      'SELECT page_number, text FROM document_pages WHERE document_id = ?1 ORDER BY page_number LIMIT ?2',
+      [opts.documentId, limit],
+    )
+  }
+  return {
+    chunks: pages.map((page) => `[Page ${page.page_number}]\n${page.text.slice(0, 5200)}`),
+    citations: pages.map((page) => ({
+      page: page.page_number,
+      excerpt: page.text.replace(/\s+/g, ' ').trim().slice(0, 360),
+    })),
+  }
+}
+
 export async function retrieveContext(opts: {
   documentId: string
   pageNumber?: number
@@ -26,6 +119,16 @@ export async function retrieveContext(opts: {
   let sectionTitle: string | undefined
   let chapterTitle: string | undefined
 
+  const seen = new Set<string>()
+  const push = (t: string) => {
+    if (!t) return
+    const k = t.slice(0, 60)
+    if (seen.has(k)) return
+    if (chunks.reduce((a, c) => a + c.length, 0) + t.length > 14000) return
+    seen.add(k)
+    chunks.push(t.slice(0, 6000))
+  }
+
   // 1. Current page.
   let pageText: string | undefined
   if (opts.pageNumber) {
@@ -34,7 +137,7 @@ export async function retrieveContext(opts: {
       [opts.documentId, opts.pageNumber],
     )
     pageText = page[0]?.text
-    if (pageText) chunks.push(pageText)
+    if (pageText) push(pageText)
     const secId = page[0]?.section_id
     if (secId) {
       const sec = await queryAll<DocumentSection & { parent_title?: string }>(
@@ -46,55 +149,59 @@ export async function retrieveContext(opts: {
       sectionTitle = sec[0]?.title
       chapterTitle = sec[0]?.parent_title
     }
-  }
 
-  const seen = new Set<string>()
-  const push = (t: string) => {
-    const k = t.slice(0, 60)
-    if (seen.has(k)) return
-    if (chunks.reduce((a, c) => a + c.length, 0) + t.length > 14000) return
-    seen.add(k)
-    chunks.push(t.slice(0, 6000))
-  }
-
-  // 1.5. Selected text is highest priority already included if == page, but
-  // use selection keywords to pull neighbors below.
-
-  // 2. Keyword search on chunks/pages.
-  const keywords = extractKeywords(opts.selectedText ?? opts.query ?? '', 4)
-  const whereParts: string[] = []
-  const params: unknown[] = [opts.documentId]
-  for (const kw of keywords) {
-    whereParts.push('(text LIKE ?' + (params.length + 1) + ')')
-    params.push(`%${kw}%`)
-  }
-  if (whereParts.length) {
-    const sql = `SELECT page_number, text FROM document_pages
-      WHERE document_id = ?1 AND (${whereParts.join(' OR ')})
-      ORDER BY page_number LIMIT ${Math.max(2, maxChunks - chunks.length)}`
-    const hits = await queryAll<{ page_number: number; text: string }>(sql, params)
-    for (const h of hits) {
-      if (opts.pageNumber && h.page_number === opts.pageNumber) continue
-      push(h.text)
+    // 1.1 Neighboring pages around current page (indexed range lookup, <1ms)
+    if (chunks.length < maxChunks) {
+      const startPage = Math.max(1, opts.pageNumber - 2)
+      const endPage = opts.pageNumber + 2
+      const sibs = await queryAll<{ page_number: number; text: string }>(
+        'SELECT page_number, text FROM document_pages WHERE document_id = ?1 AND page_number >= ?2 AND page_number <= ?3 AND page_number != ?4 ORDER BY page_number',
+        [opts.documentId, startPage, endPage, opts.pageNumber],
+      )
+      for (const s of sibs) {
+        if (chunks.length >= maxChunks) break
+        push(s.text)
+      }
     }
   }
 
-  // 3. Neighboring pages around the current one.
-  if (opts.pageNumber && chunks.length < maxChunks) {
-    const sibs = await queryAll<{ page_number: number; text: string }>(
-      'SELECT page_number, text FROM document_pages WHERE document_id = ?1 AND ABS(page_number - ?2) BETWEEN 1 AND 3 ORDER BY ABS(page_number - ?2) LIMIT ?3',
-      [opts.documentId, opts.pageNumber, maxChunks - chunks.length],
-    )
-    for (const s of sibs) push(s.text)
+  // 1.5. Selected text is highest priority
+  if (opts.selectedText && opts.selectedText.trim()) {
+    push(opts.selectedText)
   }
 
-  // 4. Section-scoped fallback.
-  if (chunks.length < 3) {
+  // 2. Keyword search on chunks only if we still need more context
+  if (chunks.length < 3 && (opts.selectedText || opts.query)) {
+    const keywords = extractKeywords(opts.selectedText ?? opts.query ?? '', 3)
+    const whereParts: string[] = []
+    const params: unknown[] = [opts.documentId]
+    for (const kw of keywords) {
+      whereParts.push('(text LIKE ?' + (params.length + 1) + ')')
+      params.push(`%${kw}%`)
+    }
+    if (whereParts.length) {
+      const sql = `SELECT text FROM document_chunks
+        WHERE document_id = ?1 AND (${whereParts.join(' OR ')})
+        ORDER BY chunk_index LIMIT ${Math.max(2, maxChunks - chunks.length)}`
+      const hits = await queryAll<{ text: string }>(sql, params)
+      for (const h of hits) {
+        push(h.text)
+      }
+    }
+  }
+
+  // 3. Fallback if still empty
+  if (chunks.length < 2) {
+    const isFrontMatter = (t: string) =>
+      /dedicated to|this book is dedicated|\bfor my (wife|husband|parents|children|family)\b|\bto my (wife|husband|parents|children|family)\b|in memory of|copyright\s*©|all rights reserved|isbn\s*[\d-]/i.test(t)
     const firstChunks = await queryAll<DocumentChunk>(
       'SELECT text FROM document_chunks WHERE document_id = ?1 ORDER BY chunk_index LIMIT ?2',
-      [opts.documentId, maxChunks],
+      [opts.documentId, maxChunks * 2],
     )
-    for (const c of firstChunks) push(c.text)
+    for (const c of firstChunks) {
+      if (chunks.length >= maxChunks) break
+      if (!isFrontMatter(c.text)) push(c.text)
+    }
   }
 
   return {
@@ -103,6 +210,134 @@ export async function retrieveContext(opts: {
     sectionTitle,
     chapterTitle,
     chunks,
+  }
+}
+
+/**
+ * Retrieves educational chapter context specifically for quizzes.
+ * Always targets Chapter 1 (or the selected chapter) and rigorously excludes
+ * book dedications, copyright notices, and intro front matter.
+ */
+export async function retrieveQuizContext(opts: {
+  documentId: string
+  sectionId?: string
+  maxChunks?: number
+}): Promise<RetrievedContext> {
+  const maxChunks = opts.maxChunks ?? 6
+  const chunks: string[] = []
+  let sectionTitle = 'Chapter 1'
+  let chapterTitle: string | undefined
+
+  const frontMatterRegex =
+    /^(cover|title\b|copyright|dedication|table of contents|contents|brief contents|preface|foreword|acknowledg|about the author|author bio|praise|colophon|half title|front matter)/i
+
+  const isFrontMatterText = (text: string) =>
+    /dedicated to|this book is dedicated|\bfor my (wife|husband|parents|children|family)\b|\bto my (wife|husband|parents|children|family)\b|in memory of|copyright\s*©|all rights reserved|isbn\s*[\d-]/i.test(
+      text,
+    )
+
+  // 1. If sectionId is specified, retrieve text specifically for that section
+  if (opts.sectionId) {
+    const sec = await queryAll<DocumentSection & { parent_title?: string }>(
+      `SELECT s.*, p.title AS parent_title FROM document_sections s
+       LEFT JOIN document_sections p ON p.id = s.parent_id
+       WHERE s.id = ?1 AND s.document_id = ?2`,
+      [opts.sectionId, opts.documentId],
+    )
+    if (sec[0]) {
+      sectionTitle = sec[0].title
+      chapterTitle = sec[0].parent_title
+      if (sec[0].start_page && sec[0].end_page) {
+        const pages = await queryAll<{ page_number: number; text: string }>(
+          'SELECT page_number, text FROM document_pages WHERE document_id = ?1 AND page_number BETWEEN ?2 AND ?3 ORDER BY page_number LIMIT ?4',
+          [opts.documentId, sec[0].start_page, sec[0].end_page, maxChunks],
+        )
+        for (const p of pages) {
+          if (!isFrontMatterText(p.text)) chunks.push(p.text)
+        }
+      }
+    }
+  }
+
+  // 2. If no section was specified or section had no pages: find Chapter 1 from document_sections
+  if (chunks.length === 0) {
+    const sections = await queryAll<DocumentSection>(
+      'SELECT * FROM document_sections WHERE document_id = ?1 ORDER BY order_index ASC',
+      [opts.documentId],
+    )
+    // Find Chapter 1 or first substantive section that is NOT front matter
+    const targetSection =
+      sections.find((s) => /^(chapter\s*(0?1\b|one\b|i\b)|part\s*(0?1\b|one\b|i\b)|1[.\s])/i.test(s.title.trim())) ??
+      sections.find((s) => !frontMatterRegex.test(s.title.trim()) && ((s.end_page ?? 0) >= (s.start_page ?? 0))) ??
+      sections.find((s) => !frontMatterRegex.test(s.title.trim()))
+
+    if (targetSection) {
+      sectionTitle = targetSection.title
+      if (targetSection.start_page && targetSection.end_page) {
+        const pages = await queryAll<{ page_number: number; text: string }>(
+          'SELECT page_number, text FROM document_pages WHERE document_id = ?1 AND page_number BETWEEN ?2 AND ?3 ORDER BY page_number LIMIT ?4',
+          [opts.documentId, targetSection.start_page, targetSection.end_page, maxChunks],
+        )
+        for (const p of pages) {
+          if (!isFrontMatterText(p.text)) chunks.push(p.text)
+        }
+      }
+    }
+  }
+
+  // 3. If still empty, search document_pages for the start of Chapter 1, skipping front matter
+  if (chunks.length === 0) {
+    const firstPages = await queryAll<{ page_number: number; text: string }>(
+      'SELECT page_number, text FROM document_pages WHERE document_id = ?1 AND page_number <= 35 ORDER BY page_number ASC',
+      [opts.documentId],
+    )
+
+    // Locate the first chapter page
+    let startPage = 1
+    let foundExplicit = false
+    for (const p of firstPages) {
+      if (/chapter\s*(0?1\b|one\b|i\b)|part\s*(0?1\b|one\b|i\b)/i.test(p.text) && !/table of contents/i.test(p.text)) {
+        startPage = p.page_number
+        foundExplicit = true
+        break
+      }
+    }
+
+    if (!foundExplicit) {
+      // Find first page that has substantive text and is not front matter
+      for (const p of firstPages) {
+        if (!isFrontMatterText(p.text) && !/table of contents|^contents\b/i.test(p.text) && p.text.trim().length > 300) {
+          startPage = p.page_number
+          break
+        }
+      }
+    }
+
+    const pages = await queryAll<{ page_number: number; text: string }>(
+      'SELECT page_number, text FROM document_pages WHERE document_id = ?1 AND page_number >= ?2 ORDER BY page_number LIMIT ?3',
+      [opts.documentId, startPage, maxChunks],
+    )
+    for (const p of pages) {
+      if (!isFrontMatterText(p.text)) chunks.push(p.text)
+    }
+  }
+
+  // 4. Absolute fallback: chunks from document_chunks that don't have dedication or copyright
+  if (chunks.length === 0) {
+    const allChunks = await queryAll<DocumentChunk>(
+      'SELECT text FROM document_chunks WHERE document_id = ?1 ORDER BY chunk_index LIMIT ?2',
+      [opts.documentId, maxChunks * 3],
+    )
+    for (const c of allChunks) {
+      if (chunks.length >= maxChunks) break
+      if (!isFrontMatterText(c.text)) chunks.push(c.text)
+    }
+  }
+
+  return {
+    sectionTitle,
+    chapterTitle,
+    chunks: chunks.slice(0, maxChunks),
   }
 }
 

@@ -42,6 +42,34 @@ export async function getDocumentFile(doc: Document): Promise<string | null> {
   return null
 }
 
+export async function getStoredFileBuffer(doc: Document): Promise<ArrayBuffer | null> {
+  // Raw bytes of the imported file, used to re-parse a document's structure.
+  try {
+    const buf = (await blobStore.getItem<ArrayBuffer>(`blob:${doc.id}`)) as ArrayBuffer | null
+    if (buf) return buf
+  } catch {
+    /* fall through */
+  }
+  if (doc.file_path && !doc.file_path.startsWith('blob:') && !doc.file_path.startsWith('http')) {
+    try {
+      const mod = await import('./platform')
+      if ((await mod.detectPlatform()) === 'tauri') {
+        const fs = await import('@tauri-apps/plugin-fs')
+        const bytes = await fs.readFile(doc.file_path)
+        if (bytes) {
+          // fs.readFile may hand back a view over a larger buffer, so copy the
+          // exact range into a standalone ArrayBuffer.
+          const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes as ArrayBufferLike)
+          return view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength) as ArrayBuffer
+        }
+      }
+    } catch {
+      /* noop */
+    }
+  }
+  return null
+}
+
 function mimeFor(format: string): string {
   switch (format) {
     case 'pdf':

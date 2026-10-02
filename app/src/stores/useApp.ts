@@ -16,6 +16,41 @@ export type Route =
 
 export type Platform = 'tauri' | 'browser'
 
+const ROUTE_LABELS: Record<Route['name'], string> = {
+  home: 'Home',
+  library: 'Library',
+  study: 'Reader',
+  map: 'Contents',
+  quizzes: 'Quizzes',
+  progress: 'Progress',
+  notebooks: 'Notebooks',
+  audio: 'Audio',
+  settings: 'Settings',
+}
+
+// Upper bound on the back stack so long reading sessions cannot grow it
+// without limit. Dropping the oldest entries is invisible in practice.
+const HISTORY_LIMIT = 60
+
+function sameRoute(a: Route, b: Route): boolean {
+  if (a.name !== b.name) return false
+  return routeDocumentId(a) === routeDocumentId(b)
+}
+
+function routeDocumentId(route: Route): string | undefined {
+  return 'documentId' in route ? route.documentId : undefined
+}
+
+// Human label for a route, preferring the open document's title for the
+// document-scoped routes so "Back to X" names the book rather than the view.
+// The open document is passed in whole so the title is only used when it
+// belongs to the document we are actually returning to.
+export function routeLabel(route: Route, openDocument?: { id: string; title: string } | null): string {
+  const docId = routeDocumentId(route)
+  if (docId && openDocument && openDocument.id === docId) return openDocument.title
+  return ROUTE_LABELS[route.name]
+}
+
 const DEFAULT_SETTINGS: AppSettings = {
   theme: 'system',
   ui_density: 'comfortable',
@@ -40,10 +75,13 @@ const DEFAULT_SETTINGS: AppSettings = {
 
 interface AppState {
   route: Route
+  history: Route[]
   platform: Platform
   ready: boolean
   settings: AppSettings
   setRoute: (r: Route) => void
+  goBack: () => void
+  canGoBack: () => boolean
   setPlatform: (p: Platform) => void
   setReady: (b: boolean) => void
   setSettings: (s: Partial<AppSettings>) => Promise<void>
@@ -52,11 +90,29 @@ interface AppState {
 
 export const useApp = create<AppState>((set, get) => ({
   route: { name: 'home' },
+  history: [],
   platform: 'browser',
   ready: false,
   settings: DEFAULT_SETTINGS,
 
-  setRoute: (route) => set({ route }),
+  // Browser-style back stack: visiting a new route pushes the route we are
+  // leaving onto `history`. Re-selecting the current route is a no-op so the
+  // back arrow never dead-ends on a duplicate of the page you are on.
+  setRoute: (route) =>
+    set((s) => {
+      if (sameRoute(s.route, route)) return s
+      return { route, history: [...s.history, s.route].slice(-HISTORY_LIMIT) }
+    }),
+
+  goBack: () =>
+    set((s) => {
+      if (!s.history.length) return s
+      const previous = s.history[s.history.length - 1]
+      return { route: previous, history: s.history.slice(0, -1) }
+    }),
+
+  canGoBack: () => get().history.length > 0,
+
   setPlatform: (platform) => set({ platform }),
   setReady: (ready) => set({ ready }),
 
@@ -89,6 +145,13 @@ export const useApp = create<AppState>((set, get) => ({
     }
   },
 }))
+
+// The route the back arrow would return to, or null when there is no history.
+// Selected as a primitive-free array reference so the button only re-renders
+// when the stack actually changes.
+export function usePreviousRoute(): Route | null {
+  return useApp((s) => (s.history.length ? s.history[s.history.length - 1] : null))
+}
 
 export function applyTheme(theme: AppSettings['theme'], reduced: boolean): void {
   const root = document.documentElement

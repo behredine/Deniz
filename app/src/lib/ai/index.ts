@@ -7,6 +7,7 @@ import { db } from './cache'
 import { pickModel, estimateCost } from './router'
 import { createProvider, type ChatMessage } from './providers'
 import { extractJsonBlock, sanitizeChatOutput, validateQuiz, validateConceptExtract, validateChapterDetect } from './schemas'
+import { TOKEN_BUDGETS, compactExcerpt, firstAndLastSlices, trimToTokens } from './budget'
 
 export interface AIRequest {
   operation: AIOperation
@@ -15,6 +16,10 @@ export interface AIRequest {
   providerOverrideId?: string
   modelOverride?: string
   jsonMode?: boolean
+  /** Overrides the per-operation output budget for unusually large responses. */
+  maxTokens?: number
+  /** Overrides the default request timeout. */
+  timeoutMs?: number
 }
 
 export interface AIResponse {
@@ -47,7 +52,7 @@ export async function askAI(req: AIRequest, settings: {
 const decision = pickModel(req.operation, settings.providerKind, req.modelOverride)
 
   // Build minimal context.
-  const contextText = buildContextText(req.context)
+  const contextText = buildContextText(req.context, req.operation)
   const systemPrompt = buildSystemPrompt(req.operation)
 
   const messages: ChatMessage[] = [
@@ -67,8 +72,11 @@ const decision = pickModel(req.operation, settings.providerKind, req.modelOverri
   const result = await client.chat(messages, {
     model: decision.model,
     jsonMode: req.jsonMode,
-    maxTokens: 4000,
+    maxTokens:
+      req.maxTokens ??
+      (req.operation === 'quiz_gen' ? 1200 : req.operation === 'knowledge_map' ? 900 : 2400),
     temperature: req.operation === 'quiz_gen' ? 0.4 : 0.7,
+    timeoutMs: req.timeoutMs,
   })
 
   const cost = estimateCost(result.tokensIn, result.tokensOut, result.model)
@@ -91,15 +99,22 @@ const decision = pickModel(req.operation, settings.providerKind, req.modelOverri
 }
 
 // ── Retrieval-informed context builder ─────────────────────────
-function buildContextText(ctx?: AIContext): string {
+function buildContextText(ctx: AIContext | undefined, operation: AIOperation): string {
   if (!ctx) return ''
   const parts: string[] = []
   if (ctx.section_title) parts.push(`[Current section: ${ctx.section_title}]`)
   if (ctx.page_number) parts.push(`[Current page: ${ctx.page_number}]`)
-  if (ctx.selected_text) parts.push(`[Selected text]\n${ctx.selected_text.slice(0, 3000)}`)
-  if (ctx.chunks && ctx.chunks.length) {
-    const joined = ctx.chunks.slice(0, 6).join('\n\n')
-    parts.push(`[Relevant document excerpts]\n${joined.slice(0, 10000)}`)
+  if (ctx.selected_text) {
+    // Selection Q&A is deliberately excerpt-only: selected text plus one
+    // short neighboring sentence, never a full page or chapter.
+    const selected = compactExcerpt(ctx.selected_text, TOKEN_BUDGETS.selection)
+    const surrounding = ctx.chunks?.find((chunk) => !chunk.includes(selected.slice(0, 40))) ?? ''
+    parts.push(`[Selected text]\n${selected}`)
+    if (surrounding) parts.push(`[Nearby context]\n${compactExcerpt(surrounding, TOKEN_BUDGETS.selectionContext)}`)
+  } else if (ctx.chunks && ctx.chunks.length) {
+    const joined = ctx.chunks.slice(0, operation === 'quiz_gen' ? 4 : 8).join('\n\n')
+    const budget = operation === 'knowledge_map' || operation === 'chapter_detect' ? TOKEN_BUDGETS.chapter : operation === 'quiz_gen' ? TOKEN_BUDGETS.quiz : TOKEN_BUDGETS.default
+    parts.push(`[Relevant document excerpts]\n${operation === 'knowledge_map' ? firstAndLastSlices(joined, budget) : trimToTokens(joined, budget)}`)
   }
   return parts.join('\n\n')
 }
@@ -113,7 +128,11 @@ function buildSystemPrompt(op: AIOperation): string {
     case 'quiz_gen':
       return (
         base +
-        ' Generate a multiple-choice quiz that tests understanding, not trivia. ' +
+        ' Generate a multiple-choice quiz that tests deep conceptual understanding of the core subject matter taught in the chapter. ' +
+        'STRICT RULES: ' +
+        '1. Questions MUST ONLY test educational ideas, theories, definitions, mechanisms, and principles from the lesson. ' +
+        '2. NEVER ask questions about who the book is dedicated to, author personal anecdotes, publisher details, copyright, preface commentary, or book metadata. ' +
+        '3. If any dedication or intro front-matter is present in the excerpts, completely ignore it. ' +
         'Respond ONLY with JSON matching: {"title":string,"difficulty":string,"questions":[{"question":string,"options":[string × 4],"correct_idx":number 0-3,"explanation":string,"concept":string}]}. ' +
         'Do not include anything outside the JSON object.'
       )
@@ -134,9 +153,19 @@ function buildSystemPrompt(op: AIOperation): string {
       return (
         base +
         ' You are an expert textbook curriculum and document structure analyzer. ' +
-        'Extract all chapters of the book and for each chapter extract its subtopics from the provided document text, Table of Contents, and excerpts. ' +
-        'For each subtopic, provide a short and precise explanation based strictly on the material given in the book, along with 2-3 key points. ' +
+        'Extract the chapters of the book and the subtopics within each, using the document\'s own table of contents, section headings and running titles. ' +
+        'For each subtopic, provide a short and precise explanation based strictly on the material given, along with 2-3 key points. ' +
+        'Every chapter and subtopic title MUST be copied verbatim from the book. ' +
+        'Never invent, generalise or rename entries, and never produce placeholder titles such as "Background", "Introduction", "Core Concepts" or "Practical Optimization". ' +
+        'If the excerpts contain no recognisable structure, return {"chapters":[]} rather than guessing. ' +
         'Respond ONLY with valid JSON matching: {"chapters":[{"chapter_number":string|number,"title":string,"start_page":number,"end_page":number,"subtopics":[{"title":string,"start_page":number,"explanation":string,"key_points":[string]}]}]}.'
+      )
+    case 'knowledge_map':
+      return (
+        base +
+        ' Enrich exactly the supplied knowledge-map node using only the supplied source excerpts. ' +
+        'Return ONLY valid JSON in this shape: {"summary":string,"key_concepts":[string],"analogy":string,"children":[{"title":string,"summary":string}]}. ' +
+        'The summary must be one intuitive sentence, key_concepts must contain at most 6 short items, analogy must be memorable but faithful, and children must be empty when the source does not support new child concepts.'
       )
     case 'notebook':
       return (
@@ -147,7 +176,13 @@ function buildSystemPrompt(op: AIOperation): string {
     case 'classify':
       return base + ' Classify the following input concisely.'
     default:
-      return base
+      return (
+        base +
+        ' Provide clear, engaging, and beautifully structured explanations tailored for a student reading this document. ' +
+        'Write in elegant, readable prose with clean paragraphs and intuitive examples. ' +
+        'When organizing points, use clean bullet points or numbered lists without cluttering the text with excessive symbols or raw markup. ' +
+        'Ensure the text is pleasant, inviting, and easy to absorb.'
+      )
   }
 }
 
@@ -179,8 +214,11 @@ export async function generateQuiz(
   context: AIContext,
   settings: Parameters<typeof askAI>[1],
 ): Promise<ReturnType<typeof validateQuiz>['data']> {
+  const prompt = context.section_title
+    ? `Create a quiz on "${context.section_title}" testing understanding of key ideas and mechanisms taught in the chapter. Do not ask about book dedications, author notes, or metadata.`
+    : 'Create a quiz on the educational concepts taught in Chapter 1. Do not ask about book dedications, author notes, or metadata.'
   const res = await askAI(
-    { operation: 'quiz_gen', prompt: 'Create a quiz from the following document content.', context, jsonMode: true },
+    { operation: 'quiz_gen', prompt, context, jsonMode: true },
     settings,
   )
   const parsed = extractJsonBlock(res.text)
@@ -234,4 +272,4 @@ export async function detectChaptersAI(
   return validated.data
 }
 
-export { sanitizeChatOutput }
+export { extractJsonBlock, sanitizeChatOutput }

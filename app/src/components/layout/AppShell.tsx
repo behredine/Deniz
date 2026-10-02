@@ -12,13 +12,14 @@ import {
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { AudioMiniPlayer } from '../audio/AudioMiniPlayer'
+import { BackButton } from './BackButton'
 import { WaterWaveMark } from '../ui/WaterWaveMark'
 
 const NAV: { route: Route['name']; label: string; icon: typeof Home }[] = [
   { route: 'home', label: 'Home', icon: Home },
   { route: 'library', label: 'Library', icon: Library },
   { route: 'study', label: 'Study', icon: BookOpen },
-  { route: 'map', label: 'Knowledge Map', icon: Brain },
+  { route: 'map', label: 'Contents', icon: Brain },
   { route: 'quizzes', label: 'Quizzes', icon: ListChecks },
   { route: 'progress', label: 'Progress', icon: TrendingUp },
   { route: 'notebooks', label: 'Notebooks', icon: NotebookPen },
@@ -141,12 +142,17 @@ export function PageHeader({
   actions?: React.ReactNode
 }) {
   return (
-    <div className="flex items-center justify-between px-6 pt-5 pb-4">
-      <div>
-        <h1 className="text-lg font-semibold tracking-tight">{title}</h1>
-        {subtitle && <p className="text-[13px] text-slate-500 dark:text-slate-400">{subtitle}</p>}
+    <div className="flex items-center justify-between gap-3 px-6 pt-5 pb-4">
+      <div className="flex min-w-0 items-start gap-2">
+        <div className="mt-0.5 shrink-0">
+          <BackButton />
+        </div>
+        <div className="min-w-0">
+          <h1 className="text-lg font-semibold tracking-tight">{title}</h1>
+          {subtitle && <p className="text-[13px] text-slate-500 dark:text-slate-400">{subtitle}</p>}
+        </div>
       </div>
-      <div className="flex items-center gap-2">{actions}</div>
+      <div className="flex shrink-0 items-center gap-2">{actions}</div>
     </div>
   )
 }

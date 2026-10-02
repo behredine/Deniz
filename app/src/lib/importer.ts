@@ -69,19 +69,11 @@ export async function importFiles(files: FileList | File[]): Promise<void> {
       }
       await persistor()
 
-      library.updateTask(id, { stage: 'Detecting chapters…', progress: 0.78 })
-      const seenSections = new Set<string>()
-      const sectionDb = await import('../lib/db')
-      for (const s of parsed.sections) {
-        const secId = genId()
-        if (seenSections.has(s.title)) continue
-        seenSections.add(s.title)
-        await sectionDb.exec(
-          `INSERT OR IGNORE INTO document_sections (id, document_id, parent_id, title, level, start_page, end_page, start_offset, end_offset, depth, order_index, word_count)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
-          [secId, doc.id, s.parent_id ?? null, s.title, s.level, s.start_page ?? null, s.end_page ?? null, s.start_offset, s.end_offset, s.depth, s.order_index, s.word_count],
-        )
-      }
+library.updateTask(id, { stage: 'Detecting chapters…', progress: 0.78 })
+      // Same insertion path the rebuild flow uses, so an import and a rebuild
+      // produce an identical section tree.
+      const { replaceSections } = await import('./tocRebuild')
+      await replaceSections(doc.id, parsed.sections)
 
       library.updateTask(id, { stage: 'Building retrieval index…', progress: 0.88 })
       for (const c of parsed.chunks) {
@@ -97,7 +89,8 @@ export async function importFiles(files: FileList | File[]): Promise<void> {
 
       // If AI is configured, detect chapters and subtopics using the connected AI
       const aiProvider = (await import('../stores/useAI')).useAI.getState().activeProvider
-      if (aiProvider && aiProvider.enabled && aiProvider.api_key) {
+      const { isDefaultAIProvider } = await import('./ai/omniroute')
+      if (aiProvider && aiProvider.enabled && (isDefaultAIProvider(aiProvider) || !!aiProvider.api_key)) {
         try {
           library.updateTask(id, { stage: 'AI detecting chapters & subtopics…', progress: 0.94 })
           const { detectDocumentChapters } = await import('./ai/chapterDetection')

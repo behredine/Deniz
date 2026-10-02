@@ -22,7 +22,13 @@
     "os:default",
     "shell:default",
     "shell:allow-open",
-    "http:default",
-    "http:allow-fetch"
+    {
+      "identifier": "http:default",
+      "allow": [
+        { "url": "http://127.0.0.1:20128/**" },
+        { "url": "http://localhost:20128/**" },
+        { "url": "https://**" }
+      ]
+    }
   ]
 }

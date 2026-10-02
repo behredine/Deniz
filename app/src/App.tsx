@@ -6,7 +6,7 @@ import { AppShell } from './components/layout/AppShell'
 import { HomePage } from './pages/Home'
 import { LibraryPage } from './pages/Library'
 import { StudyPage } from './pages/Study'
-import { KnowledgeMapPage } from './pages/KnowledgeMap'
+import { SmartContentsPage } from './pages/SmartContents'
 import { QuizzesPage } from './pages/Quizzes'
 import { ProgressPage } from './pages/Progress'
 import { NotebooksPage } from './pages/Notebooks'
@@ -18,6 +18,8 @@ import { useAudio } from './stores/useAudio'
 import { useAI } from './stores/useAI'
 import { useLibrary } from './stores/useLibrary'
 import { detectPlatform, setWindowFullscreen } from './lib/platform'
+
+import { ErrorBoundary } from './components/layout/ErrorBoundary'
 
 export default function App() {
   const route = useApp((s) => s.route)
@@ -92,7 +94,8 @@ export default function App() {
         useReader.getState().setPage(cur + (e.key === 'ArrowRight' ? 1 : -1))
         return
       }
-      // Esc — close open panels first, then exit fullscreen focus
+      // Esc — close open panels first, then exit fullscreen focus,
+      // and only then fall back to leaving the current page.
       if (e.key === 'Escape') {
         const readerState = useReader.getState()
         if (readerState.panelOpen) {
@@ -111,6 +114,18 @@ export default function App() {
           void setWindowFullscreen(false)
           return
         }
+        if (useApp.getState().canGoBack()) {
+          e.preventDefault()
+          useApp.getState().goBack()
+          return
+        }
+      }
+      // Alt+Left — go back one page in the app's navigation history.
+      if (e.altKey && !mod && e.key === 'ArrowLeft') {
+        if (!useApp.getState().canGoBack()) return
+        e.preventDefault()
+        useApp.getState().goBack()
+        return
       }
     }
 
@@ -130,15 +145,17 @@ export default function App() {
 
   return (
     <AppShell>
-      {route.name === 'home' && <HomePage />}
-      {route.name === 'library' && <LibraryPage />}
-      {route.name === 'study' && <StudyPage documentId={route.documentId} />}
-      {route.name === 'map' && <KnowledgeMapPage documentId={route.documentId} />}
-      {route.name === 'quizzes' && <QuizzesPage documentId={route.documentId} />}
-      {route.name === 'progress' && <ProgressPage />}
-      {route.name === 'notebooks' && <NotebooksPage />}
-      {route.name === 'audio' && <AudioPage />}
-      {route.name === 'settings' && <SettingsPage />}
+      <ErrorBoundary>
+        {route.name === 'home' && <HomePage />}
+        {route.name === 'library' && <LibraryPage />}
+        {route.name === 'study' && <StudyPage documentId={route.documentId} />}
+        {route.name === 'map' && <SmartContentsPage documentId={route.documentId} />}
+        {route.name === 'quizzes' && <QuizzesPage documentId={route.documentId} />}
+        {route.name === 'progress' && <ProgressPage />}
+        {route.name === 'notebooks' && <NotebooksPage />}
+        {route.name === 'audio' && <AudioPage />}
+        {route.name === 'settings' && <SettingsPage />}
+      </ErrorBoundary>
     </AppShell>
   )
 }

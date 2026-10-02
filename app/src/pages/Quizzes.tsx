@@ -6,10 +6,10 @@ import { useApp } from '../stores/useApp'
 import { useLibrary } from '../stores/useLibrary'
 import { useAI } from '../stores/useAI'
 import { queryAll, genId, timestamp } from '../lib/db'
-import { retrieveContext } from '../lib/retrieval'
+import { retrieveQuizContext } from '../lib/retrieval'
 import { generateQuiz } from '../lib/ai'
 import { recordQuizAnswer, persistQuiz } from '../lib/learning'
-import type { Quiz, QuizQuestion, QuizAttempt } from '../types'
+import type { Quiz, QuizQuestion, QuizAttempt, DocumentSection } from '../types'
 import { Button } from '../components/ui/button'
 import { Card, CardBody, CardHeader, CardTitle } from '../components/ui/card'
 import { Badge, ScoreBar } from '../components/ui/badge'
@@ -26,34 +26,101 @@ export function QuizzesPage({ documentId }: { documentId?: string }) {
   const [submitted, setSubmitted] = useState(false)
   const [generating, setGenerating] = useState(false)
   const [pastQuizzes, setPastQuizzes] = useState<(Quiz & { q: number; quiz_attempt: number | null })[]>([])
+  const [loadingPastQuizId, setLoadingPastQuizId] = useState<string | null>(null)
   const [lastAttempt, setLastAttempt] = useState<QuizAttempt | null>(null)
+  const [sections, setSections] = useState<DocumentSection[]>([])
+  const [selectedSectionId, setSelectedSectionId] = useState<string>('auto')
 
   const scopeId = documentId ?? documents[0]?.id
 
   useEffect(() => {
-    if (!scopeId) return
     void (async () => {
       const quizes = await queryAll<Quiz & { q: number; quiz_attempt: number | null }>(
         `SELECT q.*,
                 (SELECT COUNT(*) FROM quiz_questions qq WHERE qq.quiz_id = q.id) AS q,
                 (SELECT score FROM quiz_attempts qa WHERE qa.quiz_id = q.id ORDER BY qa.completed_at DESC LIMIT 1) AS quiz_attempt
          FROM quizzes q
-         WHERE q.document_id = ?1 ORDER BY q.created_at DESC LIMIT 20`,
-        [scopeId],
+         WHERE (?1 IS NULL OR q.document_id = ?1) ORDER BY q.created_at DESC LIMIT 20`,
+        [scopeId ?? null],
       )
       setPastQuizzes(quizes)
     })()
   }, [scopeId, submitted])
+
+  useEffect(() => {
+    if (!scopeId) {
+      setSections([])
+      return
+    }
+    void (async () => {
+      const secs = await queryAll<DocumentSection>(
+        'SELECT * FROM document_sections WHERE document_id = ?1 ORDER BY order_index ASC',
+        [scopeId],
+      )
+      const frontMatterRegex =
+        /^(cover|title\b|copyright|dedication|table of contents|contents|brief contents|preface|foreword|acknowledg|about the author|author bio|praise|colophon|half title|front matter)/i
+      const educational = secs.filter((s) => !frontMatterRegex.test(s.title.trim()))
+      setSections(educational)
+    })()
+  }, [scopeId])
+
+  const handleTakeAgain = async (pq: Quiz & { q: number; quiz_attempt: number | null }) => {
+    setLoadingPastQuizId(pq.id)
+    try {
+      const rawQs = await queryAll<{
+        id: string
+        quiz_id: string
+        concept_id?: string
+        question: string
+        options: string | string[]
+        correct_idx: number
+        explanation?: string
+        order_index: number
+      }>(
+        'SELECT * FROM quiz_questions WHERE quiz_id = ?1 ORDER BY order_index',
+        [pq.id],
+      )
+      const questions: QuizQuestion[] = rawQs.map((q) => ({
+        ...q,
+        options: parseOptions(q.options),
+      }))
+
+      if (questions.length === 0) {
+        alert('This quiz has no recorded questions.')
+        return
+      }
+
+      setQuiz({
+        id: pq.id,
+        document_id: pq.document_id,
+        section_id: pq.section_id,
+        title: pq.title,
+        kind: pq.kind,
+        difficulty: pq.difficulty,
+        created_at: pq.created_at,
+        questions,
+      })
+      setAnswers(new Map())
+      setSubmitted(false)
+      setLastAttempt(null)
+    } catch (err) {
+      console.error('Failed to load past quiz:', err)
+      alert('Could not load this quiz. Please try again.')
+    } finally {
+      setLoadingPastQuizId(null)
+    }
+  }
 
   const startQuiz = useCallback(
     async (sectionId?: string) => {
       if (!scopeId || !ai.activeProvider) return
       setGenerating(true)
       try {
-        const ctx = await retrieveContext({
+        const targetSectionId = sectionId && sectionId !== 'auto' ? sectionId : undefined
+        const ctx = await retrieveQuizContext({
           documentId: scopeId,
-          query: sectionId ?? 'chapter summary',
-          maxChunks: 8,
+          sectionId: targetSectionId,
+          maxChunks: 6,
         })
         const data = await generateQuiz(
           { document_id: scopeId, section_title: ctx.sectionTitle, chunks: ctx.chunks },
@@ -63,8 +130,8 @@ export function QuizzesPage({ documentId }: { documentId?: string }) {
         const q: Quiz = {
           id: genId(),
           document_id: scopeId,
-          section_id: sectionId,
-          title: data.title ?? 'Chapter quiz',
+          section_id: targetSectionId,
+          title: data.title || (ctx.sectionTitle ? `${ctx.sectionTitle} Quiz` : 'Chapter 1 Quiz'),
           kind: 'chapter',
           difficulty: data.difficulty ?? 'auto',
           created_at: timestamp(),
@@ -125,10 +192,31 @@ export function QuizzesPage({ documentId }: { documentId?: string }) {
         title="Quizzes"
         subtitle={scopeId ? 'Test your understanding' : 'Open a document to take quizzes'}
         actions={
-          <Button onClick={() => startQuiz()} disabled={generating || !scopeId}>
-            {generating ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
-            {generating ? 'Generating…' : 'New quick quiz'}
-          </Button>
+          <div className="flex items-center gap-2">
+            {sections.length > 0 && (
+              <select
+                value={selectedSectionId}
+                onChange={(e) => setSelectedSectionId(e.target.value)}
+                disabled={generating}
+                className="h-8 max-w-[210px] truncate rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-700 shadow-2xs focus:border-teal-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 cursor-pointer"
+                title="Select chapter for quiz"
+              >
+                <option value="auto">Chapter 1 (Default)</option>
+                {sections.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.title}
+                  </option>
+                ))}
+              </select>
+            )}
+            <Button
+              onClick={() => startQuiz(selectedSectionId !== 'auto' ? selectedSectionId : undefined)}
+              disabled={generating || !scopeId}
+            >
+              {generating ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
+              {generating ? 'Generating…' : sections.length > 0 ? 'Start quiz' : 'New quiz (Chapter 1)'}
+            </Button>
+          </div>
         }
       />
 
@@ -184,19 +272,18 @@ export function QuizzesPage({ documentId }: { documentId?: string }) {
                     <Button
                       size="sm"
                       variant="secondary"
-                      onClick={() => {
-                        void (async () => {
-                          const qs = await queryAll<QuizQuestion>(
-                            'SELECT * FROM quiz_questions WHERE quiz_id = ?1 ORDER BY order_index',
-                            [pq.id],
-                          )
-                          setQuiz({ ...pq, questions: qs })
-                          setAnswers(new Map())
-                          setSubmitted(false)
-                        })()
-                      }}
+                      disabled={loadingPastQuizId === pq.id}
+                      onClick={() => void handleTakeAgain(pq)}
+                      className="min-w-[88px]"
                     >
-                      Take again
+                      {loadingPastQuizId === pq.id ? (
+                        <span className="flex items-center gap-1.5">
+                          <Loader2 size={12} className="animate-spin" />
+                          <span>Loading…</span>
+                        </span>
+                      ) : (
+                        'Take again'
+                      )}
                     </Button>
                   </div>
                 </CardBody>
@@ -268,6 +355,7 @@ function QuestionBlock({
   setAnswers: (cb: (prev: Map<string, number>) => Map<string, number>) => void
 }) {
   const chosen = answers.get(q.id)
+  const options = parseOptions(q.options)
   return (
     <div>
       <div className="mb-2 flex items-start gap-2">
@@ -277,7 +365,7 @@ function QuestionBlock({
         <p className="text-[14px] font-medium leading-snug">{q.question}</p>
       </div>
       <div className="ml-7 grid grid-cols-1 gap-2 sm:grid-cols-2">
-        {q.options.map((opt, oi) => (
+        {options.map((opt, oi) => (
           <button
             key={oi}
             onClick={() => setAnswers((prev) => new Map(prev).set(q.id, oi))}
@@ -331,6 +419,9 @@ function QuizResults({
           {quiz.questions.map((q) => {
             const chosen = answers.get(q.id)
             const ok = chosen === q.correct_idx
+            const options = parseOptions(q.options)
+            const chosenText = chosen !== undefined && options[chosen] ? options[chosen] : '—'
+            const correctText = options[q.correct_idx] ?? '—'
             return (
               <div key={q.id} className={clsx('rounded-lg border p-3', ok ? 'border-emerald-200 dark:border-emerald-800' : 'border-rose-200 dark:border-rose-800')}>
                 <div className="flex items-start gap-2">
@@ -343,11 +434,11 @@ function QuizResults({
                     <p className="text-[13px] font-medium">{q.question}</p>
                     <p className="mt-1 text-[12px] text-slate-500 dark:text-slate-400">
                       {ok ? (
-                        <>Correct · {q.options[q.correct_idx]}</>
+                        <>Correct · {correctText}</>
                       ) : (
                         <>
-                          <span className="text-rose-500">You chose: {chosen !== undefined ? q.options[chosen] : '—'}</span>
-                          {'  '}· Correct answer: <span className="text-emerald-600 dark:text-emerald-400">{q.options[q.correct_idx]}</span>
+                          <span className="text-rose-500">You chose: {chosenText}</span>
+                          {'  '}· Correct answer: <span className="text-emerald-600 dark:text-emerald-400">{correctText}</span>
                         </>
                       )}
                     </p>
@@ -370,4 +461,17 @@ function QuizResults({
       </CardBody>
     </Card>
   )
+}
+
+function parseOptions(options: unknown): string[] {
+  if (Array.isArray(options)) return options.map(String)
+  if (typeof options === 'string') {
+    try {
+      const parsed = JSON.parse(options)
+      if (Array.isArray(parsed)) return parsed.map(String)
+    } catch {
+      return options.split('\n').map((s) => s.trim()).filter(Boolean)
+    }
+  }
+  return []
 }
