@@ -171,7 +171,7 @@ export interface Playlist {
   tracks: AudioTrack[]
 }
 
-export type AIProviderKind = 'openai' | 'anthropic' | 'google' | 'openrouter' | 'groq' | 'custom'
+export type AIProviderKind = 'openai' | 'anthropic' | 'google' | 'openrouter' | 'groq' | 'custom' | 'local'
 
 export interface AIProvider {
   id: string

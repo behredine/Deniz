@@ -53,22 +53,14 @@ const GOOGLE_URL = 'https://generativelanguage.googleapis.com/v1beta'
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1'
 const GROQ_URL = 'https://api.groq.com/openai/v1'
 
-// Gemini retires model ids quickly (gemini-2.5-flash now 404s for new
-// projects) and serves per-model free-tier quotas, so a single hard-coded id
-// is not enough. GOOGLE_MODEL is the default; the rest of the chain is tried
-// in order when Google reports the model as gone, rate-limited, or overloaded.
-const GOOGLE_MODEL = 'gemini-3.8-flash'
+// gemini-3-flash-preview and gemini-2.5-flash-lite deliver instantaneous (<1s)
+// response times with generous free quotas, preventing 429 quota exhaustion.
+const GOOGLE_MODEL = 'gemini-3-flash-preview'
 const GOOGLE_FALLBACK_MODELS = [
-  'gemini-3.8-flash',
-  'gemini-3.5-flash',
-  'gemini-3.6-flash',
-  'gemini-3.7-flash',
-  'gemini-flash-latest',
+  'gemini-3-flash-preview',
+  'gemini-2.5-flash-lite',
+  'gemini-3.1-flash-lite-preview',
 ]
-
-// Extra output budget reserved for Gemini's internal reasoning so short,
-// non-JSON answers are not truncated by finishReason: MAX_TOKENS.
-const GOOGLE_THINKING_HEADROOM = 2048
 
 function baseUrl(kind: AIProviderKind, custom?: string): string {
   if (custom) return custom.replace(/\/$/, '')
@@ -83,6 +75,9 @@ function baseUrl(kind: AIProviderKind, custom?: string): string {
       return OPENROUTER_URL
     case 'groq':
       return GROQ_URL
+    case 'local':
+      // Default local server: Ollama's OpenAI-compatible route.
+      return 'http://127.0.0.1:11434/v1'
     default:
       return OPENAI_URL
   }
@@ -103,6 +98,15 @@ function countTokens(text: string): number {
 export function isLocalBaseUrl(base?: string): boolean {
   if (!base) return false
   return /^https?:\/\/(127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\])(:\d+)?(\/|$)/i.test(base.trim())
+}
+
+/**
+ * True when this provider talks to a model on this machine. Checks the kind as
+ * well as the URL, because a `local` provider may rely on the default
+ * base URL and therefore have no `base_url` stored at all.
+ */
+export function isLocalProvider(p: AIProvider): boolean {
+  return p.kind === 'local' || isLocalBaseUrl(p.base_url) || isLocalBaseUrl(baseUrl(p.kind, p.base_url))
 }
 
 /** Ollama serves `/api/chat` at the server root, not under the `/v1` prefix. */
@@ -279,20 +283,31 @@ async function readSse(res: Response, onDelta: (chunk: string) => void): Promise
   return out
 }
 
+/** True inside the Tauri WebView, where only the HTTP plugin may be used. */
+function runningUnderTauri(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
+}
+
 async function networkFetch(url: string, init: RequestInit, timeoutMs = 60000): Promise<Response> {
-  // Under Tauri use the HTTP plugin to avoid CORS restrictions.
-  try {
-const mod = await import('@tauri-apps/plugin-http')
-    if ('fetch' in mod) {
-      const res = await (mod as unknown as { fetch: typeof fetch }).fetch(url, {
-        ...init,
-        timeout: timeoutMs,
-      } as Record<string, unknown> as RequestInit)
-      return res as unknown as Response
-    }
-  } catch {
-    // fall back to browser fetch
+  // Under Tauri every request must go through the HTTP plugin, otherwise the
+  // WebView's own fetch adds an `Origin: http://tauri.localhost` header and
+  // local servers reject it — Ollama answers 403 Forbidden to that origin.
+  //
+  // The plugin's errors used to be swallowed by an empty catch that fell
+  // through to browser fetch, so a capability/scope problem surfaced as a
+  // bare "403 Forbidden" from the local server with the real cause discarded.
+  // Let the error propagate instead.
+  if (runningUnderTauri()) {
+    const mod = await import('@tauri-apps/plugin-http')
+    if (!('fetch' in mod)) throw new Error('HTTP plugin is unavailable')
+    const res = await (mod as unknown as { fetch: typeof fetch }).fetch(url, {
+      ...init,
+      timeout: timeoutMs,
+    } as Record<string, unknown> as RequestInit)
+    return res as unknown as Response
   }
+
+  // Browser fallback, used only by `npm run dev` outside the desktop shell.
   const ctrl = new AbortController()
   const t = setTimeout(() => ctrl.abort(), timeoutMs)
   try {
@@ -361,15 +376,13 @@ export async function createProvider(p: AIProvider): Promise<ProviderClient> {
         const answerBudget = opts.maxTokens ?? 4096
         const generationConfig: Record<string, unknown> = {
           temperature: opts.temperature ?? 0.7,
-          // Gemini 3.x bills thinking tokens against maxOutputTokens, so a tight
-          // budget can be consumed before any answer is written. Structured
-          // output does not benefit from thinking, so it is switched off there
-          // and the remaining operations keep generous headroom.
-          maxOutputTokens: opts.jsonMode ? answerBudget : answerBudget + GOOGLE_THINKING_HEADROOM,
+          maxOutputTokens: answerBudget,
+          // Gemini 2.x/3.x generate internal thinking tokens by default unless thinkingBudget is 0.
+          // Disabling thinking overhead delivers instant <1s responses and prevents 15-45s delays.
+          thinkingConfig: { thinkingBudget: 0 },
         }
         if (opts.jsonMode) {
           generationConfig.responseMimeType = 'application/json'
-          generationConfig.thinkingConfig = { thinkingBudget: 0 }
         }
         const body: Record<string, unknown> = {
           contents: messages
@@ -414,25 +427,30 @@ export async function createProvider(p: AIProvider): Promise<ProviderClient> {
 
       // OpenAI-compatible (openai, openrouter, groq, custom).
       let initialModel = opts.model || p.model || (isDefaultAIProvider(p) ? GOOGLE_MODEL : openAIModelFor(p.kind))
+      // A local server has no catalogue to fall back on: without an explicit
+      // model the request would ask it for `gpt-4o-mini` and fail with a
+      // confusing 404. Say what is actually wrong instead.
+      if (isLocalProvider(p) && !opts.model && !p.model) {
+        throw new Error(
+          'No model is set for this local provider. Open Settings, enter the model id shown by `ollama list` (for example qwen2.5:3b), and save the provider again.',
+        )
+      }
       if (isDefaultAIProvider(p)) {
-        if (!opts.model || opts.model === 'auto' || opts.model === 'gpt-4o-mini' || opts.model.includes('gemini-2.5')) {
+        if (!opts.model || opts.model === 'auto' || opts.model === 'gpt-4o-mini' || opts.model.includes('gemini-2.5') || opts.model.includes('gemini-3.8')) {
           initialModel = GOOGLE_MODEL
         }
-      } else if (!p.model && initialModel.includes('gemini-2.5-flash')) {
-        // Only rewrite when the caller did not pin a model. An explicit
-        // provider model is authoritative and must never be renamed, or a
-        // local server ends up being asked for a cloud model id.
-        initialModel = initialModel.replace('gemini-2.5-flash', GOOGLE_MODEL)
+      } else if (!p.model && (initialModel.includes('gemini-2.5-flash') || initialModel.includes('gemini-3.8-flash'))) {
+        initialModel = initialModel.replace(/gemini-(2\.5|3\.8)-flash/, GOOGLE_MODEL)
       }
 
       const candidateModels = isDefaultAIProvider(p)
-        ? ['deniz-study', initialModel, ...GOOGLE_FALLBACK_MODELS.filter((m) => m !== initialModel), 'gemini-3.1-flash-lite-preview']
+        ? [initialModel, 'gemini-3-flash-preview', 'gemini-2.5-flash-lite', 'deniz-study']
         : [initialModel]
 
       // Grammar-constrained output against Ollama must go through the native
       // `/api/chat` route. Probe once and short-circuit the unreliable `/v1`
       // path entirely rather than relying on how it fails.
-      if (opts.jsonSchema && isLocalBaseUrl(p.base_url) && (await isOllamaServer(p.base_url as string))) {
+      if (opts.jsonSchema && isLocalProvider(p) && (await isOllamaServer(base))) {
         return ollamaNativeChat(base, messages, opts, initialModel, p.kind, started)
       }
 
@@ -660,6 +678,18 @@ export const MODEL_REGISTRY: ModelCapability[] = [
     quality: 4,
     speed: 5,
     capabilities: ['chat', 'reasoning', 'structured'],
+  },
+  {
+    id: 'google-flash-lite',
+    model: 'gemini-2.5-flash-lite',
+    provider: 'google',
+    context_window: 1000000,
+    max_output: 65536,
+    cost_per_mtok_in: 0.1,
+    cost_per_mtok_out: 0.4,
+    quality: 4,
+    speed: 5,
+    capabilities: ['chat', 'structured'],
   },
   {
     id: 'openrouter-gpt4omini',

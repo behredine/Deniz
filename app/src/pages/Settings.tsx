@@ -21,6 +21,7 @@ const PROVIDER_KINDS: { value: AIProviderKind; label: string }[] = [
   { value: 'openrouter', label: 'OpenRouter' },
   { value: 'groq', label: 'Groq' },
   { value: 'custom', label: 'Custom (OpenAI-compatible)' },
+  { value: 'local', label: 'Local model (Ollama / llama.cpp)' },
 ]
 
 export function SettingsPage() {
@@ -55,10 +56,12 @@ export function SettingsPage() {
     return () => clearInterval(timer)
   }, [loadProviders])
 
+  // A local server (Ollama / llama.cpp / LM Studio) needs no API key and
+  // always needs a model id. Selecting the "local" kind implies it even
+  // before a URL has been typed.
+  const localEndpoint = providerKind === 'local' || isLocalBaseUrl(baseUrl.trim())
+
   const addProvider = async () => {
-    // A loopback provider (Ollama / llama.cpp / LM Studio) needs no API key, so
-    // only cloud providers are required to supply one.
-    const localEndpoint = isLocalBaseUrl(baseUrl.trim())
     if (!apiKey.trim() && !localEndpoint) return
     if (localEndpoint && !providerModel.trim()) return
     await saveProvider({
@@ -137,7 +140,17 @@ export function SettingsPage() {
             <div className="space-y-3 rounded-lg border border-dashed border-slate-200 p-3 dark:border-slate-700">
               <div className="grid grid-cols-2 gap-3">
                 <Field label="Provider">
-                  <Select value={providerKind} onChange={(v) => setProviderKind(v as AIProviderKind)} options={PROVIDER_KINDS} />
+                  <Select
+                    value={providerKind}
+                    onChange={(v) => {
+                      const kind = v as AIProviderKind
+                      setProviderKind(kind)
+                      // Prefill the loopback address so picking "Local" needs
+                      // nothing but a model id.
+                      if (kind === 'local' && !baseUrl.trim()) setBaseUrl('http://127.0.0.1:11434/v1')
+                    }}
+                    options={PROVIDER_KINDS}
+                  />
                 </Field>
                 <Field label="Display name">
                   <Input value={providerName} onChange={(e) => setProviderName(e.target.value)} placeholder="My provider" />
@@ -146,7 +159,7 @@ export function SettingsPage() {
               <Field
                 label="API key"
                 hint={
-                  isLocalBaseUrl(baseUrl.trim())
+                  localEndpoint
                     ? 'Optional for local servers — leave empty. Ollama and llama.cpp do not authenticate.'
                     : 'Stored locally on this device — never exposed to the frontend bundle or sent anywhere except the provider.'
                 }
@@ -155,7 +168,7 @@ export function SettingsPage() {
                   value={apiKey}
                   onChange={(e) => setApiKey(e.target.value)}
                   type="password"
-                  placeholder={isLocalBaseUrl(baseUrl.trim()) ? 'not required' : 'sk-…'}
+                  placeholder={localEndpoint ? 'not required' : 'sk-…'}
                   autoComplete="off"
                 />
               </Field>
@@ -169,7 +182,7 @@ export function SettingsPage() {
                   placeholder="https://api.example.com/v1"
                 />
               </Field>
-              {isLocalBaseUrl(baseUrl.trim()) && (
+              {localEndpoint && (
                 <Field
                   label="Model"
                   hint="Required for local servers. Run `ollama list` to see installed models."
@@ -198,7 +211,7 @@ export function SettingsPage() {
                   disabled={
                     !(
                       apiKey.trim() ||
-                      (isLocalBaseUrl(baseUrl.trim()) && providerModel.trim())
+                      (localEndpoint && providerModel.trim())
                     )
                   }
                 >

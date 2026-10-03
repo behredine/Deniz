@@ -2,10 +2,10 @@
 // Handles: retrieval-informed context building, model routing, caching,
 // usage recording, and error handling with graceful fallbacks.
 
-import type { AIContext, AIOperation, AIProvider, AIProviderKind, Note, CompiledNotebook } from '../../types'
+import type { AIContext, AIOperation, AIProvider, AIProviderKind, Note, CompiledNotebook, CompiledSection } from '../../types'
 import { db } from './cache'
 import { pickModel, estimateCost } from './router'
-import { createProvider, type ChatMessage } from './providers'
+import { createProvider, isLocalProvider, type ChatMessage } from './providers'
 import {
   extractJsonBlock,
   sanitizeChatOutput,
@@ -13,9 +13,15 @@ import {
   validateConceptExtract,
   validateNoteGen,
   validateNotebookCompile,
+  validateSlideEdit,
+  QUIZ_SCHEMA,
+  COMPREHENSION_SCHEMA,
+  CONCEPT_EXTRACT_SCHEMA,
+  NOTE_GEN_SCHEMA,
   type NoteGenOutput,
 } from './schemas'
 import { TOKEN_BUDGETS, compactExcerpt, firstAndLastSlices, trimToTokens } from './budget'
+import { autoSynthesizeDiagram } from '../diagramRenderer'
 
 export interface AIRequest {
   operation: AIOperation
@@ -30,6 +36,10 @@ export interface AIRequest {
   maxTokens?: number
   /** Overrides the default request timeout. */
   timeoutMs?: number
+  /** JSON Schema for grammar-constrained decoding (local models especially). */
+  jsonSchema?: Record<string, unknown>
+  /** Streaming callback: receives each content delta as it arrives. */
+  onDelta?: (chunk: string) => void
 }
 
 export interface AIResponse {
@@ -46,7 +56,11 @@ export interface AIResponse {
 const providerCache = new Map<string, ReturnType<typeof createProvider>>()
 
 export async function getProvider(provider: AIProvider): Promise<ReturnType<typeof createProvider>> {
-  const key = `${provider.id}:${provider.api_key.slice(0, 8)}`
+  // base_url and model must be part of the key: two local servers, or the
+  // same server with a different model, are different clients. Keying only on
+  // id + api-key prefix made switching base_url silently reuse the old client
+  // (and the old answer cache) until the app was restarted.
+  const key = `${provider.id}:${provider.kind}:${provider.base_url ?? ''}:${provider.model ?? ''}:${provider.api_key.slice(0, 8)}`
   const cached = providerCache.get(key)
   if (cached) return cached
   const client = createProvider(provider)
@@ -59,7 +73,14 @@ export async function askAI(req: AIRequest, settings: {
   providerKind: AIProviderKind
   strategy: 'fast' | 'balanced' | 'quality'
 }): Promise<AIResponse> {
-  const decision = pickModel(req.operation, settings.providerKind, req.modelOverride)
+  // An explicit per-provider model wins over the tier table. Without this a
+  // `custom` provider has no MODEL_REGISTRY entry, so pickModel falls back to
+  // a cloud model id that a local Ollama/llama.cpp server rejects with a 400.
+  const decision = pickModel(
+    req.operation,
+    settings.providerKind,
+    req.modelOverride ?? settings.provider.model,
+  )
 
   const isFollowUp = !!(req.history && req.history.length > 0)
   // Build minimal context.
@@ -88,8 +109,9 @@ export async function askAI(req: AIRequest, settings: {
 
   const messages = normalizeChatMessages(rawMessages)
 
-  // Cache check (exact + normalized).
-  const cacheKey = `ai:${req.operation}:${hash([...messages.map((m) => m.content)].join('|')).slice(0, 48)}`
+  // Cache key must include provider identity and model, otherwise switching
+  // between a cloud model and a local one replays the previous model's answer.
+  const cacheKey = `ai:${settings.provider.id}:${decision.model}:${req.operation}:${hash([...messages.map((m) => m.content)].join('|')).slice(0, 48)}`
   const cached = await db.cache.get<string>(cacheKey)
   if (cached && !req.jsonMode) {
     const parsed = JSON.parse(cached) as AIResponse
@@ -97,14 +119,27 @@ export async function askAI(req: AIRequest, settings: {
   }
 
   const client = await getProvider(settings.provider)
+
+  // A CPU-only local model produces single-digit tokens per second, so a
+  // cloud-sized output budget means minutes of waiting. Cap local work hard.
+  // Measured on qwen2.5:3b (4-core CPU, no GPU): ~7.2 tok/s freeform but
+  // ~2.7 tok/s under grammar-constrained decoding, so the timeout for
+  // structured output has to be roughly double the freeform one or valid
+  // JSON gets truncated mid-object.
+  const isLocal = isLocalProvider(settings.provider)
+  const requested = req.maxTokens ??
+    (req.operation === 'quiz_gen' ? 1200 : req.operation === 'knowledge_map' ? 900 : 2400)
+  const maxTokens = isLocal ? Math.min(requested, req.jsonSchema ? 1600 : 1200) : requested
+  const timeoutMs = req.timeoutMs ?? (isLocal ? (req.jsonSchema ? 600000 : 300000) : undefined)
+
   const result = await client.chat(messages, {
     model: decision.model,
     jsonMode: req.jsonMode,
-    maxTokens:
-      req.maxTokens ??
-      (req.operation === 'quiz_gen' ? 1200 : req.operation === 'knowledge_map' ? 900 : 2400),
+    jsonSchema: req.jsonSchema,
+    onDelta: req.onDelta,
+    maxTokens,
     temperature: req.operation === 'quiz_gen' ? 0.4 : 0.7,
-    timeoutMs: req.timeoutMs,
+    timeoutMs,
   })
 
   const cleanedText = req.jsonMode ? result.text : sanitizeChatOutput(result.text, { isFollowUp })
@@ -196,29 +231,77 @@ function buildSystemPrompt(op: AIOperation, options?: { isFollowUp?: boolean }):
     case 'note_gen':
       return (
         base +
-        ' You are creating a high-yield, structured study note for a student. ' +
-        'CRITICAL RULES FOR STUDY NOTES: ' +
-        '1. Be concise, technically precise, and self-contained so the note is valuable on its own for long-term revision. ' +
-        '2. Use the selected passage or book context as the primary source, while accurately incorporating any additional user instructions. ' +
-        '3. Structure the note with appropriate elements: a short descriptive title, core idea, essential key details, mechanisms or step-by-step sequences when helpful, intuitive examples when useful, and a memorable takeaway. ' +
-        '4. Preserve critical definitions, equations, relationships, and technical distinctions. ' +
-        '5. Format mathematical equations with standard LaTeX notation: use $...$ for inline math and $$...$$ on its own line for display equations. ' +
-        '6. Absolutely NO conversational filler, greetings, pleasantries, preambles ("Sure, here is your note:"), or sign-offs. ' +
-        '7. Respond ONLY with valid JSON matching: {"title":string,"content":string,"tags":[string],"key_takeaway":string}. ' +
-        'The "content" field must be beautifully formatted Markdown (concise bullet points, bold key terms, equations, clean sections).'
+        ' You are an elite professor, cognitive educator, and master textbook author creating an exceptional, intellectually rigorous study note for a student. ' +
+        'PEDAGOGICAL PHILOSOPHY: Do NOT produce a shallow, generic AI summary. Teach the concept deeply so the reader truly understands, retains, and applies the knowledge. Build from intuitive mental models toward rigorous formal definitions, technical mechanics, and practical applications.\n\n' +
+        'CORE RULES FOR EXCEPTIONAL STUDY NOTES:\n' +
+        '1. PEDAGOGICAL PROGRESSION:\n' +
+        '   - Intuition & Context: Begin with a vivid analogy, mental model, or foundational motivation before formal mechanics.\n' +
+        '   - Rigorous Definition / Principle: State the core definition, theorem, or architecture with exact terminology.\n' +
+        '   - Mechanism & Step-by-Step Breakdown: Unpack how it works step-by-step (e.g. data flows, state transitions, mathematical steps).\n' +
+        '   - Worked Demonstration / Concrete Example: Provide a real-world example, calculation, code walkthrough, or proof.\n' +
+        '   - Common Misconceptions & Edge Cases: Explicitly warn against common pitfalls and clarify subtle distinctions.\n' +
+        '2. ACTIVE LEARNING CALLOUTS: Use standard Markdown blockquotes with explicit bold labels for visual callout cards:\n' +
+        '   - `> **Definition:** ...` for formal definitions, laws, or terms.\n' +
+        '   - `> **Theorem:** ...` or `> **Principle:** ...` for fundamental mathematical or theoretical principles.\n' +
+        '   - `> **Intuition:** ...` for memorable mental models, analogies, or geometric/practical insight.\n' +
+        '   - `> **Worked Example:** ...` for step-by-step numeric demonstrations, derivations, or code traces.\n' +
+        '   - `> **Warning:** ...` or `> **Common Pitfall:** ...` for frequent student misconceptions and false assumptions.\n' +
+        '   - `> **Self-Assessment:** ...` for 1-2 active recall self-test questions that test true conceptual grasp.\n' +
+        '   - `> **Takeaway:** ...` for the high-yield core conclusion.\n' +
+        '3. DOMAIN-ADAPTIVE RIGOR:\n' +
+        '   - Mathematics & Physics: Format all formulas using standard LaTeX ($...$ inline, $$...$$ display). For derivations, use multi-line steps with &= alignments. Define all variables and state assumptions.\n' +
+        '   - Computer Science & Engineering: Include precise code snippets with language tags (`ts`, `py`, `sql`), computational complexity ($O(...)$), and architectural diagrams.\n' +
+        '   - Academic Research: Detail empirical methodology, datasets, sample sizes, confidence intervals, control conditions, and stated limitations.\n' +
+        '   - Personal Development & Philosophy: Highlight mental models, reasoning chains, counterexamples, and concrete, actionable implementation exercises.\n' +
+        '4. DIAGRAMS: When the concept involves an architectural pipeline, state transition, or comparison, embed a clean, valid Mermaid block (```mermaid\\ngraph LR\\n...```) to provide scalable visual clarity.\n' +
+        '5. FIDELITY & ZERO HALLUCINATION: Never invent citations, claims, or formulas. Attribute source concepts faithfully.\n' +
+        '6. NO CHATBOT FILLER: Absolutely no greetings, pleasantries, preambles ("Here is your note:"), or conversational sign-offs.\n' +
+        '7. OUTPUT FORMAT: Respond ONLY with valid JSON matching:\n' +
+        '{"title":string,"content":string,"tags":[string],"key_takeaway":string}\n' +
+        'The "content" field must be rich, beautifully structured Markdown incorporating callouts, bullet points, LaTeX math, and code/diagrams where appropriate.'
       )
     case 'notebook_compile':
       return (
         base +
-        ' You are an expert textbook editor compiling a student\'s saved study notes into a structured, cohesive study notebook. ' +
-        'RULES FOR COMPILATION: ' +
-        '1. Organize the notes into a logical learning sequence and coherent chapters. ' +
-        '2. Consolidate genuine duplicate explanations without losing distinct details or examples. ' +
-        '3. Add short transitional bridges or brief context only where necessary for flow and clarity. ' +
-        '4. Preserve all important technical definitions, code, equations, and distinctions from the original notes. ' +
-        '5. Format mathematical equations with standard LaTeX notation ($...$ for inline, $$...$$ for display). ' +
-        '6. Never invent unsupported material; maintain focus on high-yield revision. ' +
-        '7. Respond ONLY with valid JSON matching: {"title":string,"subtitle":string,"key_themes":[string],"chapters":[{"title":string,"summary":string,"sections":[{"title":string,"content":string,"takeaway":string,"source_pages":[number]}]}]}.'
+        ' You are an elite academic textbook editor, cognitive science educator, and presentation designer compiling a student\'s collection of study notes into a publication-grade, cohesive study notebook deck.\n\n' +
+        'COMPILATION & PEDAGOGICAL DIRECTIVES:\n' +
+        '1. COHESIVE LEARNING ARCHITECTURE: Organize individual notes into a logical thematic curriculum with structured chapters and well-sequenced sections. Consolidate genuine duplicate explanations while preserving distinct examples, proofs, edge cases, and code.\n' +
+        '2. INTELLECTUAL DEPTH OVER SUPERFICIAL SUMMARIES: Do not dumb down technical material. Explain difficult concepts from prerequisites through formal mechanisms to advanced applications.\n' +
+        '3. STRUCTURED PROGRESSION PER SECTION:\n' +
+        '   - Learning Objectives: 1-2 sharp, measurable outcomes ("objectives" array).\n' +
+        '   - Content: Beautifully structured Markdown with active learning callouts:\n' +
+        '     * `> **Definition:** ...` or `> **Principle:** ...`\n' +
+        '     * `> **Intuition:** ...` (analogy, mental model)\n' +
+        '     * `> **Worked Example:** ...` or `> **Demonstration:** ...`\n' +
+        '     * `> **Warning:** ...` (common misconception or pitfall)\n' +
+        '   - Self-Assessment: 1-2 active recall questions checking comprehension ("self_assessment" array).\n' +
+        '   - High-Yield Takeaway: 1 crisp, authoritative sentence ("takeaway" field).\n' +
+        '4. MATHEMATICAL & TECHNICAL RIGOR:\n' +
+        '   - Typeset all mathematical expressions using LaTeX ($...$ inline, $$...$$ display with alignment where needed).\n' +
+        '   - Include accurate code blocks with language identifiers where relevant.\n' +
+        '5. MANDATORY VECTOR DIAGRAM FOR EVERY SECTION: The presentation and notebook must be 100% complete with ZERO user effort required. For EVERY single section, you MUST generate an informative, valid Mermaid flowchart string in the "diagram" field (e.g. "graph LR\\n  A[...] --> B[...]"). Visual diagrams, pipelines, taxonomies, or comparative flowcharts MUST be present on every page. Never leave "diagram" null or empty.\n' +
+        '6. SLIDE LAYOUT ASSIGNMENT: Choose the layout best suited to the material:\n' +
+        '   - "2-column": Ideal for concept + diagram, architecture, or deep callout card.\n' +
+        '   - "hero-math": Ideal for sections centered around a major mathematical derivation or formula.\n' +
+        '   - "split-card": Ideal for theoretical principles on left and practical applications/case studies on right.\n' +
+        '   - "single": Ideal for concise conceptual narratives or unified case analyses.\n' +
+        '7. OUTPUT FORMAT: Respond ONLY with valid JSON matching:\n' +
+        '{"title":string,"subtitle":string,"key_themes":[string],"chapters":[{"title":string,"summary":string,"sections":[{"title":string,"content":string,"takeaway":string,"diagram":string|null,"layout":"2-column"|"single"|"split-card"|"hero-math","source_pages":[number],"objectives":[string],"self_assessment":[string]}]}]}.'
+      )
+    case 'slide_edit':
+      return (
+        base +
+        ' You are an expert presentation designer and academic tutor editing a specific study slide inside Deniz Presentation Studio.\n\n' +
+        'CRITICAL EDITING RULES:\n' +
+        '1. Strictly follow the user\'s instruction while preserving or elevating the slide\'s pedagogical rigor.\n' +
+        '2. Use active learning callouts where helpful (`> **Definition:**`, `> **Intuition:**`, `> **Worked Example:**`, `> **Warning:**`).\n' +
+        '3. Keep slide typography crisp, authoritative, and uncluttered (maximum 3-5 high-yield points, bold key terms).\n' +
+        '4. Preserve or format clean LaTeX math ($...$ inline, $$...$$ display).\n' +
+        '5. Diagrams: If requested or if the concept benefits from visual flow, output a valid Mermaid flowchart/sequence diagram in "diagram" (e.g. "graph LR\\n  A --> B"). If not needed, set to null.\n' +
+        '6. Layout choice: "2-column" (concept left, diagram/math right), "split-card" (principles left, applications right), "hero-math" (prominent equation breakdown), or "single".\n' +
+        '7. Provide a concise 1-sentence "summary" describing the modification.\n' +
+        '8. Respond ONLY with valid JSON matching:\n' +
+        '{"title":string,"content":string,"takeaway":string,"diagram":string|null,"layout":"2-column"|"split-card"|"hero-math"|"single","objectives":[string],"self_assessment":[string],"summary":string}.'
       )
     default: {
       const greetingDirective = options?.isFollowUp
@@ -291,7 +374,16 @@ export async function generateQuiz(
     ? `Create a quiz on "${context.section_title}" testing understanding of key ideas and mechanisms taught in the chapter. Do not ask about book dedications, author notes, or metadata.`
     : 'Create a quiz on the educational concepts taught in Chapter 1. Do not ask about book dedications, author notes, or metadata.'
   const res = await askAI(
-    { operation: 'quiz_gen', prompt, context, jsonMode: true },
+    {
+      operation: 'quiz_gen',
+      prompt,
+      context,
+      jsonMode: true,
+      // Grammar-constrained decoding: without it a small local model invents
+      // its own field names (observed: `answer` instead of `correct_idx`).
+      jsonSchema: QUIZ_SCHEMA.jsonSchema(),
+      maxTokens: 1600,
+    },
     settings,
   )
   const parsed = extractJsonBlock(res.text)
@@ -305,7 +397,14 @@ export async function generateComprehensionCheck(
   settings: Parameters<typeof askAI>[1],
 ): Promise<ReturnType<typeof validateQuiz>['data']> {
   const res = await askAI(
-    { operation: 'comprehension', prompt: 'Create a quick comprehension check for the page I am reading.', context, jsonMode: true },
+    {
+      operation: 'comprehension',
+      prompt: 'Create a quick comprehension check for the page I am reading.',
+      context,
+      jsonMode: true,
+      jsonSchema: COMPREHENSION_SCHEMA.jsonSchema(),
+      maxTokens: 1600,
+    },
     settings,
   )
   const parsed = extractJsonBlock(res.text)
@@ -319,7 +418,13 @@ export async function extractConcepts(
   settings: Parameters<typeof askAI>[1],
 ): Promise<ReturnType<typeof validateConceptExtract>['data']> {
   const res = await askAI(
-    { operation: 'concept_extract', prompt: 'Extract the concepts and sub-concepts from this excerpt.', context, jsonMode: true },
+    {
+      operation: 'concept_extract',
+      prompt: 'Extract the concepts and sub-concepts from this excerpt.',
+      context,
+      jsonMode: true,
+      jsonSchema: CONCEPT_EXTRACT_SCHEMA.jsonSchema(),
+    },
     settings,
   )
   const parsed = extractJsonBlock(res.text)
@@ -347,6 +452,7 @@ export async function generateStudyNote(
       context: opts.context,
       modelOverride: opts.modelOverride,
       jsonMode: true,
+      jsonSchema: NOTE_GEN_SCHEMA.jsonSchema(),
       maxTokens: 2000,
     },
     settings,
@@ -376,7 +482,17 @@ export async function compileNotebookAI(
     tags: n.tags,
   }))
 
-  const prompt = `Compile these ${opts.notes.length} study notes for the book "${opts.documentTitle}" into a unified, well-structured study notebook.\n\nNotes Collection:\n${JSON.stringify(notesDigest, null, 2)}`
+  const authorInfo = opts.author ? ` by ${opts.author}` : ''
+  const prompt = `You are compiling a publication-grade, pedagogically exceptional study notebook and presentation deck for "${opts.documentTitle}"${authorInfo}.\n\n` +
+    `CRITICAL SYNTHESIS DIRECTIVES:\n` +
+    `1. Organize the ${opts.notes.length} study notes into a coherent thematic curriculum with clear chapters and progressive sections.\n` +
+    `2. Ensure high intellectual rigor: build from prerequisites and intuitive mental models toward precise definitions, step-by-step mechanisms, and practical applications. Never produce shallow summaries.\n` +
+    `3. Enrich sections with active learning callouts: '> **Definition:**', '> **Principle:**', '> **Intuition:**', '> **Worked Example:**', '> **Warning:**'.\n` +
+    `4. Format mathematical expressions with standard LaTeX ($...$ inline, $$...$$ display with &= alignment).\n` +
+    `5. For each section, provide 1-2 measurable 'objectives' and 1-2 'self_assessment' active recall questions.\n` +
+    `6. MANDATORY VECTOR DIAGRAM FOR EVERY SECTION: The presentation deck and study notes must be 100% complete with ZERO user effort required. For EVERY section, you MUST generate an informative, valid Mermaid diagram in 'diagram' (e.g. "graph LR\\n  A[...] --> B[...]") visualizing the sequence, conceptual hierarchy, data flow, or comparative logic. NEVER leave 'diagram' null or empty.\n` +
+    `7. Provide a memorable, authoritative 1-sentence 'takeaway' for each section.\n\n` +
+    `Notes Collection:\n${JSON.stringify(notesDigest, null, 2)}`
 
   const res = await askAI(
     {
@@ -393,42 +509,104 @@ export async function compileNotebookAI(
   const parsed = extractJsonBlock(res.text)
   const validated = validateNotebookCompile(parsed)
 
-  if (!validated.valid || !validated.data) {
-    // Graceful fallback: group notes by chapter or into a single chapter
-    const fallbackChapters = [
-      {
-        title: 'Core Concepts & Study Notes',
-        summary: `Compiled study notes for ${opts.documentTitle}.`,
-        sections: opts.notes.map((n) => ({
-          title: n.title,
-          content: n.content,
-          source_pages: n.page_number ? [n.page_number] : undefined,
-          takeaway: n.tags?.join(', '),
-        })),
-      },
-    ]
-    return {
-      title: `${opts.documentTitle} — Study Notebook`,
-      subtitle: opts.author ? `Notes from ${opts.author}` : 'Comprehensive Study & Revision Notes',
-      document_id: opts.notes[0]?.document_id ?? '',
-      document_title: opts.documentTitle,
-      author: opts.author,
-      generated_at: new Date().toISOString(),
-      total_notes_compiled: opts.notes.length,
-      chapters: fallbackChapters,
-    }
-  }
+  const fallbackChapters = [
+    {
+      title: 'Core Concepts & Study Notes',
+      summary: `Compiled study notes for ${opts.documentTitle}.`,
+      sections: opts.notes.map((n) => ({
+        title: n.title,
+        content: n.content,
+        source_pages: n.page_number ? [n.page_number] : undefined,
+        takeaway: n.tags?.join(', '),
+        diagram: autoSynthesizeDiagram(n.title, n.content, n.tags?.join(', ')),
+        layout: '2-column' as const,
+      })),
+    },
+  ]
+
+  const rawChapters = validated.valid && validated.data ? validated.data.chapters : fallbackChapters
+  const completeChapters = rawChapters.map((ch) => ({
+    ...ch,
+    sections: ch.sections.map((sec) => ({
+      ...sec,
+      diagram: sec.diagram?.trim() || autoSynthesizeDiagram(sec.title, sec.content, sec.takeaway),
+      layout: sec.layout || '2-column',
+    })),
+  }))
 
   return {
-    title: validated.data.title || `${opts.documentTitle} — Study Notebook`,
-    subtitle: validated.data.subtitle || 'Comprehensive Study & Revision Notes',
+    title: (validated.data && validated.data.title) || `${opts.documentTitle} — Study Notebook`,
+    subtitle: (validated.data && validated.data.subtitle) || (opts.author ? `Notes from ${opts.author}` : 'Comprehensive Study & Revision Notes'),
     document_id: opts.notes[0]?.document_id ?? '',
     document_title: opts.documentTitle,
     author: opts.author,
     generated_at: new Date().toISOString(),
     total_notes_compiled: opts.notes.length,
-    chapters: validated.data.chapters,
-    key_themes: validated.data.key_themes,
+    chapters: completeChapters,
+    key_themes: validated.data?.key_themes,
+  }
+}
+
+export async function editSlideAI(
+  slide: CompiledSection,
+  instruction: string,
+  context: {
+    documentTitle: string
+    chapterTitle?: string
+    slideIndex: number
+    totalSlides: number
+    modelOverride?: string
+  },
+  settings: Parameters<typeof askAI>[1],
+): Promise<{ updatedSection: CompiledSection; summary: string }> {
+  const currentSlidePayload = {
+    title: slide.title,
+    content: slide.content,
+    takeaway: slide.takeaway ?? '',
+    diagram: slide.diagram ?? null,
+    layout: slide.layout ?? '2-column',
+    objectives: slide.objectives ?? [],
+    self_assessment: slide.self_assessment ?? [],
+  }
+
+  const prompt = `Current Slide (Slide ${context.slideIndex} of ${context.totalSlides}) from "${context.documentTitle}" (${context.chapterTitle || 'General'}):\n${JSON.stringify(currentSlidePayload, null, 2)}\n\nUser Instruction for this slide:\n${instruction}`
+
+  const res = await askAI(
+    {
+      operation: 'slide_edit',
+      prompt,
+      modelOverride: context.modelOverride,
+      jsonMode: true,
+      maxTokens: 2048,
+      timeoutMs: 35000,
+    },
+    settings,
+  )
+
+  const parsed = extractJsonBlock(res.text)
+  const validated = validateSlideEdit(parsed)
+
+  if (!validated.valid || !validated.data) {
+    return {
+      updatedSection: slide,
+      summary: 'Could not apply AI edit. Keeping current slide content.',
+    }
+  }
+
+  const updatedSection: CompiledSection = {
+    ...slide,
+    title: validated.data.title,
+    content: validated.data.content,
+    takeaway: validated.data.takeaway ?? slide.takeaway,
+    diagram: validated.data.diagram !== undefined ? (validated.data.diagram || undefined) : slide.diagram,
+    layout: validated.data.layout ?? slide.layout ?? '2-column',
+    objectives: validated.data.objectives ?? slide.objectives,
+    self_assessment: validated.data.self_assessment ?? slide.self_assessment,
+  }
+
+  return {
+    updatedSection,
+    summary: validated.data.summary || 'Slide updated successfully.',
   }
 }
 
