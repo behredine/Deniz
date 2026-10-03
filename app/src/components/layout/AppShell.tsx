@@ -7,7 +7,8 @@ import { useAudio } from '../../stores/useAudio'
 import { useReader } from '../../stores/useReader'
 import { clsx } from 'clsx'
 import {
-  BookOpen, Home, Library, ListChecks, Mic2, NotebookPen, Settings, TrendingUp,
+  BookOpen, Home, Library, ListChecks, Mic2, NotebookPen, PanelLeftClose, PanelLeftOpen,
+  Settings, TrendingUp,
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { AudioMiniPlayer } from '../audio/AudioMiniPlayer'
@@ -54,26 +55,54 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           collapsed ? 'w-[54px]' : 'w-52',
         )}
       >
-        <button
-          className="flex h-13 items-center gap-2.5 px-3.5 text-left transition-opacity hover:opacity-90"
-          onClick={() => setRoute({ name: 'home' })}
-        >
-          <div className="flex h-7.5 w-7.5 shrink-0 items-center justify-center rounded-lg bg-slate-800 text-teal-300 dark:bg-slate-700">
-            <WaterWaveMark size={19} />
-          </div>
-          {!collapsed && (
-            <div className="flex flex-col min-w-0">
-              <span className="text-[14.5px] font-bold tracking-tight text-slate-900 dark:text-slate-100">
-                Deniz
-              </span>
-              <span className="text-[9px] font-semibold tracking-widest uppercase text-slate-400 -mt-0.5">
-                Sea of Learning
-              </span>
-            </div>
+        <div className="flex h-13 shrink-0 items-center gap-1 px-2.5">
+          {collapsed ? (
+            // The 54px rail has room for one control only, so the expander
+            // stands in for the brand row rather than competing with it.
+            <button
+              onClick={() => setCollapsed(false)}
+              title="Expand sidebar"
+              aria-label="Expand sidebar"
+              aria-expanded={false}
+              aria-controls="app-sidebar-nav"
+              className="flex h-8.5 w-full items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-100"
+            >
+              <PanelLeftOpen size={16} className="shrink-0" />
+            </button>
+          ) : (
+            <>
+              <button
+                className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg py-1 pl-1 text-left transition-opacity hover:opacity-90"
+                onClick={() => setRoute({ name: 'home' })}
+                title="Deniz — Sea of Learning"
+              >
+                <div className="flex h-7.5 w-7.5 shrink-0 items-center justify-center rounded-lg bg-slate-800 text-teal-300 dark:bg-slate-700">
+                  <WaterWaveMark size={19} />
+                </div>
+                <div className="flex flex-col min-w-0">
+                  <span className="text-[14.5px] font-bold tracking-tight text-slate-900 dark:text-slate-100">
+                    Deniz
+                  </span>
+                  <span className="text-[9px] font-semibold tracking-widest uppercase text-slate-400 -mt-0.5">
+                    Sea of Learning
+                  </span>
+                </div>
+              </button>
+              <button
+                onClick={() => setCollapsed(true)}
+                title="Collapse sidebar"
+                aria-label="Collapse sidebar"
+                aria-expanded
+                aria-controls="app-sidebar-nav"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-200"
+              >
+                <PanelLeftClose size={16} />
+              </button>
+            </>
           )}
-        </button>
+        </div>
 
-        <nav className="flex-1 space-y-0.5 px-2 py-2">
+        <nav id="app-sidebar-nav" className="flex-1 space-y-0.5 px-2 py-2">
           {NAV.map((item) => {
             const Icon = item.icon
             const isStudyish =
@@ -97,13 +126,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             )
           })}
         </nav>
-
-        <button
-          onClick={() => setCollapsed(!collapsed)}
-          className="m-2 rounded-md border border-slate-200 py-1 text-[11px] text-slate-400 hover:text-slate-600 dark:border-slate-700 dark:hover:text-slate-200"
-        >
-          {collapsed ? '»' : '«'}
-        </button>
       </aside>
 
       <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
