@@ -13,6 +13,7 @@ interface ReaderState {
   distractionFree: boolean
   outlineOpen: boolean
   panelOpen: boolean
+  panelFullscreen: boolean
   sessionId: string | null
   pageEnteredAt: number
   lastPageStay: number
@@ -23,6 +24,7 @@ interface ReaderState {
   setDistraction: (b: boolean) => void
   setOutline: (b: boolean) => void
   setPanel: (b: boolean) => void
+  setPanelFullscreen: (b: boolean) => void
   selectedTextForTutor: string | null
   focusTutorTrigger: number
   setSelectedTextForTutor: (text: string | null) => void
@@ -39,6 +41,7 @@ export const useReader = create<ReaderState>((set, get) => ({
   distractionFree: false,
   outlineOpen: false,
   panelOpen: false,
+  panelFullscreen: false,
   selectedTextForTutor: null,
   focusTutorTrigger: 0,
   sessionId: null,
@@ -76,12 +79,13 @@ export const useReader = create<ReaderState>((set, get) => ({
       lastPageStay: 0,
       outlineOpen: false,
       panelOpen: false,
+      panelFullscreen: false,
     })
   },
 
   closeDocument: () => {
     void get().recordVisit()
-    set({ document: null, pages: [], sections: [], sessionId: null })
+    set({ document: null, pages: [], sections: [], sessionId: null, panelOpen: false, panelFullscreen: false })
   },
 
   setPage: (page) => {
@@ -114,7 +118,8 @@ export const useReader = create<ReaderState>((set, get) => ({
 
   setDistraction: (b) => set({ distractionFree: b }),
   setOutline: (b) => set({ outlineOpen: b }),
-  setPanel: (b) => set({ panelOpen: b }),
+  setPanel: (b) => set({ panelOpen: b, panelFullscreen: false }),
+  setPanelFullscreen: (b) => set({ panelFullscreen: b }),
   setSelectedTextForTutor: (text) => set({ selectedTextForTutor: text }),
   askDeniz: (text) => {
     set({

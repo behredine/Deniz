@@ -91,6 +91,11 @@ export default function App() {
       // and only then fall back to leaving the current page.
       if (e.key === 'Escape') {
         const readerState = useReader.getState()
+        if (readerState.panelFullscreen) {
+          e.preventDefault()
+          readerState.setPanelFullscreen(false)
+          return
+        }
         if (readerState.panelOpen) {
           e.preventDefault()
           readerState.setPanel(false)

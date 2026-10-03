@@ -11,7 +11,7 @@ import { retrieveContext } from '../../lib/retrieval'
 import { saveGeneratedNote } from '../../lib/notes'
 import { useNotes } from '../../stores/useNotes'
 import { Button } from '../ui/button'
-import { X, Send, Loader2, ChevronDown, RotateCcw, History, BookMarked, Check } from 'lucide-react'
+import { X, Send, Loader2, ChevronDown, RotateCcw, History, BookMarked, Check, Maximize2, Minimize2 } from 'lucide-react'
 import { clsx } from 'clsx'
 import { WaterWaveMark } from '../ui/WaterWaveMark'
 import { FormattedMessage } from './FormattedMessage'
@@ -25,7 +25,15 @@ const QUICK_ACTIONS = [
   'Quiz me on this',
 ]
 
-export function TutorPanel({ onClose }: { onClose: () => void }) {
+export function TutorPanel({
+  onClose,
+  onToggleFullscreen,
+  isFullscreen,
+}: {
+  onClose: () => void
+  onToggleFullscreen?: () => void
+  isFullscreen?: boolean
+}) {
   const document = useReader((s) => s.document)
   const currentSectionId = useReader((s) => s.currentSectionId)
   const pageNumber = useReader((s) => s.currentPage)
@@ -338,6 +346,19 @@ export function TutorPanel({ onClose }: { onClose: () => void }) {
               aria-label="Start a new chat for this book"
             >
               <RotateCcw size={15} strokeWidth={2.2} />
+            </button>
+          )}
+          {onToggleFullscreen && (
+            <button
+              type="button"
+              onClick={onToggleFullscreen}
+              onMouseDown={(e) => e.stopPropagation()}
+              onPointerDown={(e) => e.stopPropagation()}
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40 dark:hover:bg-slate-800 dark:hover:text-slate-100 cursor-pointer"
+              title={isFullscreen ? 'Exit full screen (Esc)' : 'Full screen'}
+              aria-label={isFullscreen ? 'Exit full screen' : 'Chat in full screen'}
+            >
+              {isFullscreen ? <Minimize2 size={15} strokeWidth={2.2} /> : <Maximize2 size={15} strokeWidth={2.2} />}
             </button>
           )}
           <button

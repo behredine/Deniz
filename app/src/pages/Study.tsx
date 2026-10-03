@@ -44,6 +44,8 @@ export function StudyPage({ documentId }: { documentId: string }) {
   const ai = useAI()
   const { document, pages, currentPage, setPage, distractionFree } = reader
   const panelOpen = useReader((s) => s.panelOpen)
+  const panelFullscreen = useReader((s) => s.panelFullscreen)
+  const setPanelFullscreen = useReader((s) => s.setPanelFullscreen)
   const outlineOpen = useReader((s) => s.outlineOpen)
   const setPanel = useReader((s) => s.setPanel)
   const setOutline = useReader((s) => s.setOutline)
@@ -76,6 +78,64 @@ export function StudyPage({ documentId }: { documentId: string }) {
   const bucket = bucketFor(vw)
   const bucketRef = useRef<VwBucket | null>(null)
   const [isPdf, setIsPdf] = useState(false)
+
+  // Chat panel sizing. The width is the reader's choice, so it survives
+  // re-renders and document changes; only a fullscreen toggle overrides it.
+  const PANEL_MIN = 300
+  const PANEL_DEFAULT = 410
+  const [panelWidth, setPanelWidth] = useState(PANEL_DEFAULT)
+  const [panelResizing, setPanelResizing] = useState(false)
+
+  // Leave enough of the document visible that resizing never hides the text.
+  const panelMax = Math.max(PANEL_MIN + 80, Math.min(1100, vw - 420))
+
+  const clampPanelWidth = useCallback((w: number) => Math.min(Math.max(w, PANEL_MIN), panelMax), [panelMax])
+
+  const startPanelResize = useCallback(
+    (e: React.PointerEvent) => {
+      if (panelFullscreen) return
+      e.preventDefault()
+      const startX = e.clientX
+      const startW = panelWidth
+      setPanelResizing(true)
+      // Suppress text selection and keep the resize cursor for the whole drag,
+      // including when the pointer leaves the handle.
+      window.document.body.style.cursor = 'col-resize'
+      window.document.body.style.userSelect = 'none'
+      const onMove = (ev: PointerEvent) => {
+        // Panel is docked right, so dragging left grows it.
+        setPanelWidth(clampPanelWidth(startW + (startX - ev.clientX)))
+      }
+      const onUp = () => {
+        setPanelResizing(false)
+        window.document.body.style.cursor = ''
+        window.document.body.style.userSelect = ''
+        window.removeEventListener('pointermove', onMove)
+        window.removeEventListener('pointerup', onUp)
+      }
+      window.addEventListener('pointermove', onMove)
+      window.addEventListener('pointerup', onUp)
+    },
+    [clampPanelWidth, panelFullscreen, panelWidth],
+  )
+
+  const onPanelResizeKey = useCallback(
+    (e: React.KeyboardEvent) => {
+      const step = e.shiftKey ? 64 : 24
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault()
+        setPanelWidth((w) => clampPanelWidth(w + step))
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault()
+        setPanelWidth((w) => clampPanelWidth(w - step))
+      }
+    },
+    [clampPanelWidth],
+  )
+
+  const togglePanelFullscreen = useCallback(() => {
+    setPanelFullscreen(!panelFullscreen)
+  }, [panelFullscreen, setPanelFullscreen])
 
   useEffect(() => {
     const onResize = () => setVw(window.innerWidth)
@@ -591,18 +651,49 @@ export function StudyPage({ documentId }: { documentId: string }) {
           </div>
         </aside>
 
-        {/* Tutor panel: always docks beside the document so resizing stays honest. */}
+{/* Tutor panel: docks beside the document so resizing stays honest, and
+            can be thrown full screen when the reader wants the whole window. */}
         <aside
           className={clsx(
-            'relative z-20 flex h-full shrink-0 flex-col overflow-hidden border-l border-slate-200/90 bg-white shadow-[-8px_0_30px_rgba(15,23,42,0.10)] transition-[width,transform,opacity] duration-200 ease-out will-change-transform dark:border-slate-800/90 dark:bg-slate-900 dark:shadow-[-8px_0_30px_rgba(0,0,0,0.26)]',
-            panelOpen
-              ? 'w-[min(410px,38vw)] min-w-[280px] translate-x-0 opacity-100 pointer-events-auto'
-              : 'w-0 min-w-0 translate-x-2 opacity-0 pointer-events-none border-l-0',
+            // position must not be shared between branches: Tailwind emits
+            // .relative after .fixed, so a stray 'relative' would beat the
+            // full-screen positioning and leave the panel docked.
+            panelFullscreen
+              ? 'fixed inset-0 z-50 flex h-full w-full flex-col overflow-hidden bg-white dark:bg-slate-900'
+              : clsx(
+                  'relative z-20 flex h-full shrink-0 flex-col overflow-hidden bg-white dark:bg-slate-900',
+                  'border-l border-slate-200/90 shadow-[-8px_0_30px_rgba(15,23,42,0.10)] dark:border-slate-800/90 dark:shadow-[-8px_0_30px_rgba(15,23,42,0.26)]',
+                  panelResizing ? 'transition-none' : 'transition-[width,transform,opacity] duration-200 ease-out',
+                  panelOpen
+                    ? 'translate-x-0 opacity-100 pointer-events-auto'
+                    : 'w-0 min-w-0 translate-x-2 opacity-0 pointer-events-none border-l-0',
+                ),
           )}
+          style={panelOpen && !panelFullscreen ? { width: panelWidth } : undefined}
           aria-hidden={!panelOpen}
         >
+          {!panelFullscreen && panelOpen && (
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize chat panel"
+              aria-valuenow={panelWidth}
+              aria-valuemin={PANEL_MIN}
+              aria-valuemax={panelMax}
+              tabIndex={0}
+              onPointerDown={startPanelResize}
+              onKeyDown={onPanelResizeKey}
+              onDoubleClick={() => setPanelWidth(clampPanelWidth(PANEL_DEFAULT))}
+              title="Drag to resize · double-click to reset"
+              className="absolute inset-y-0 left-0 z-30 w-1.5 cursor-col-resize bg-transparent transition-colors hover:bg-teal-500/50 focus-visible:bg-teal-500/60 focus-visible:outline-none"
+            />
+          )}
           <div className="flex h-full min-h-0 w-full min-w-0 flex-col">
-            <TutorPanel onClose={() => setPanel(false)} />
+            <TutorPanel
+              onClose={() => setPanel(false)}
+              onToggleFullscreen={togglePanelFullscreen}
+              isFullscreen={panelFullscreen}
+            />
           </div>
         </aside>
       </div>
