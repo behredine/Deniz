@@ -5,10 +5,9 @@ import type { Route } from '../../stores/useApp'
 import { useApp } from '../../stores/useApp'
 import { useAudio } from '../../stores/useAudio'
 import { useReader } from '../../stores/useReader'
-import { useLibrary } from '../../stores/useLibrary'
 import { clsx } from 'clsx'
 import {
-  BookOpen, Brain, Home, Library, ListChecks, Mic2, NotebookPen, Settings, TrendingUp,
+  BookOpen, Home, Library, ListChecks, Mic2, NotebookPen, Settings, TrendingUp,
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { AudioMiniPlayer } from '../audio/AudioMiniPlayer'
@@ -19,7 +18,6 @@ const NAV: { route: Route['name']; label: string; icon: typeof Home }[] = [
   { route: 'home', label: 'Home', icon: Home },
   { route: 'library', label: 'Library', icon: Library },
   { route: 'study', label: 'Study', icon: BookOpen },
-  { route: 'map', label: 'Contents', icon: Brain },
   { route: 'quizzes', label: 'Quizzes', icon: ListChecks },
   { route: 'progress', label: 'Progress', icon: TrendingUp },
   { route: 'notebooks', label: 'Notebooks', icon: NotebookPen },
@@ -41,20 +39,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       const doc = useReader.getState().document
       if (doc) setRoute({ name: 'study', documentId: doc.id })
       else setRoute({ name: 'library' })
-      return
-    }
-    if (name === 'map') {
-      const doc = useReader.getState().document
-      if (doc) {
-        setRoute({ name: 'map', documentId: doc.id })
-      } else {
-        const docs = useLibrary.getState().documents
-        if (docs.length > 0) {
-          setRoute({ name: 'map', documentId: docs[0].id })
-        } else {
-          setRoute({ name: 'library' })
-        }
-      }
       return
     }
     setRoute({ name } as Route)
@@ -94,7 +78,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             const Icon = item.icon
             const isStudyish =
               (currentName === 'study' && item.route === 'study') ||
-              (currentName === 'map' && item.route === 'map') ||
               currentName === item.route
             return (
               <button

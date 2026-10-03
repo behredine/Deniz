@@ -1,63 +1,11 @@
-// Rebuilds a document's table of contents from the original file.
+// Inserts a document's table of contents from the parsed file.
 //
-// Structure parsed at import time can be stale or wrong: an older build could
-// write guessed section titles, and a PDF that had no bookmarks yields nothing.
-// The imported file blob is kept, so the document can always be re-parsed and
-// its real chapters and subtopics restored.
+// Sections are written once, at import, from whatever the parsers find in the
+// file itself: a PDF's bookmarks, an EPUB's nav document, or DOCX heading
+// styles. Nothing here calls the AI, so a large book costs no extra time.
 
-import { exec, genId, queryAll, timestamp } from './db'
-import { ingestDocument } from './parsers'
-import { getStoredFileBuffer } from './readerFile'
-import { setTocSource } from './ai/smartToc'
+import { exec, genId } from './db'
 import type { ParsedSection } from './parsers'
-import type { Document } from '../types'
-
-export interface RebuildResult {
-  sections: number
-  chapters: number
-  source: string
-}
-
-/**
- * Re-parses the stored file and replaces document_sections with whatever the
- * parsers actually find. AI explanations are dropped because they were written
- * against the old section ids; the entries themselves come from the book.
- */
-export async function rebuildContentsFromFile(documentId: string): Promise<RebuildResult> {
-  // queryAll, not exec: exec returns a write result, not rows.
-  const docs = await queryAll<Document>('SELECT * FROM documents WHERE id = ?1', [documentId])
-  const doc = docs[0]
-  if (!doc) throw new Error('Document not found.')
-
-  const buffer = await getStoredFileBuffer(doc)
-  if (!buffer) {
-    throw new Error(
-      'The original file for this document is no longer available. Re-import it to rebuild its contents.',
-    )
-  }
-
-  const extension = doc.format === 'pdf' ? 'pdf' : doc.format
-  const file = new File([buffer], `${doc.title}.${extension}`)
-  const parsed = await ingestDocument(file, doc.title)
-
-  const inserted = await replaceSections(documentId, parsed.sections)
-  await setTocSource(documentId, inserted > 0 ? 'book' : 'none')
-
-  // Explanations referenced the previous section ids.
-  await exec('DELETE FROM concepts WHERE document_id = ?1', [documentId])
-  await exec('UPDATE documents SET pages = ?1, word_count = ?2, updated_at = ?3 WHERE id = ?4', [
-    parsed.pages.length,
-    parsed.word_count,
-    timestamp(),
-    documentId,
-  ])
-
-  return {
-    sections: inserted,
-    chapters: parsed.sections.filter((section) => section.level <= 1).length,
-    source: parsed.sections.length ? 'the book' : 'nothing detected',
-  }
-}
 
 /**
  * Replaces all sections for a document. Parsers report parent_id as the

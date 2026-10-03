@@ -69,9 +69,9 @@ export async function importFiles(files: FileList | File[]): Promise<void> {
       }
       await persistor()
 
-library.updateTask(id, { stage: 'Detecting chapters…', progress: 0.78 })
-      // Same insertion path the rebuild flow uses, so an import and a rebuild
-      // produce an identical section tree.
+library.updateTask(id, { stage: 'Indexing document structure…', progress: 0.78 })
+      // Sections come from the parsers, so this is local and fast. The same
+      // insertion path is reused by the rebuild flow.
       const { replaceSections } = await import('./tocRebuild')
       await replaceSections(doc.id, parsed.sections)
 
@@ -84,19 +84,6 @@ library.updateTask(id, { stage: 'Detecting chapters…', progress: 0.78 })
           )
         } catch {
           /* duplicate safety */
-        }
-      }
-
-      // If AI is configured, detect chapters and subtopics using the connected AI
-      const aiProvider = (await import('../stores/useAI')).useAI.getState().activeProvider
-      const { isDefaultAIProvider } = await import('./ai/omniroute')
-      if (aiProvider && aiProvider.enabled && (isDefaultAIProvider(aiProvider) || !!aiProvider.api_key)) {
-        try {
-          library.updateTask(id, { stage: 'AI detecting chapters & subtopics…', progress: 0.94 })
-          const { detectDocumentChapters } = await import('./ai/chapterDetection')
-          await detectDocumentChapters(doc.id)
-        } catch (aiErr) {
-          console.warn('AI chapter detection during import failed, keeping default sections:', aiErr)
         }
       }
 

@@ -30,9 +30,9 @@ const OPERATION_TIERS: Record<AIOperation, TierSpec> = {
   knowledge_map: { tier: 'high', maxChunks: 8, maxContextChars: 20000 },
   comprehension: { tier: 'medium', maxChunks: 6, maxContextChars: 12000 },
   notebook: { tier: 'high', maxChunks: 12, maxContextChars: 30000 },
-  chapter_detect: { tier: 'high', maxChunks: 15, maxContextChars: 32000 },
   note_gen: { tier: 'medium', maxChunks: 8, maxContextChars: 16000 },
   notebook_compile: { tier: 'high', maxChunks: 20, maxContextChars: 40000 },
+  slide_edit: { tier: 'medium', maxChunks: 6, maxContextChars: 12000 },
 }
 
 const TIER_MODEL_PREFERENCE: Record<'fast' | 'medium' | 'high', string[]> = {

@@ -252,31 +252,12 @@ export type AIOperation =
   | 'concept_extract'
   | 'concept_expand'
   | 'knowledge_map'
-  | 'chapter_detect'
   | 'comprehension'
   | 'notebook'
   | 'note_gen'
   | 'notebook_compile'
+  | 'slide_edit'
   | 'classify'
-
-export interface DetectedSubtopic {
-  title: string
-  start_page?: number
-  explanation: string
-  key_points?: string[]
-}
-
-export interface DetectedChapter {
-  chapter_number?: string | number
-  title: string
-  start_page?: number
-  end_page?: number
-  subtopics: DetectedSubtopic[]
-}
-
-export interface ChapterDetectResult {
-  chapters: DetectedChapter[]
-}
 
 export interface AIContext {
   document_id?: string
@@ -317,6 +298,8 @@ export interface CompiledSection {
   source_notes?: string[]
   source_pages?: number[]
   takeaway?: string
+  diagram?: string
+  layout?: '2-column' | 'single' | 'split-card' | 'hero-math'
 }
 
 export interface CompiledChapter {

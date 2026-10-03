@@ -11,7 +11,6 @@ import {
   sanitizeChatOutput,
   validateQuiz,
   validateConceptExtract,
-  validateChapterDetect,
   validateNoteGen,
   validateNotebookCompile,
   type NoteGenOutput,
@@ -143,7 +142,7 @@ function buildContextText(ctx: AIContext | undefined, operation: AIOperation): s
     if (surrounding) parts.push(`[Nearby context]\n${compactExcerpt(surrounding, TOKEN_BUDGETS.selectionContext)}`)
   } else if (ctx.chunks && ctx.chunks.length) {
     const joined = ctx.chunks.slice(0, operation === 'quiz_gen' ? 4 : 8).join('\n\n')
-    const budget = operation === 'knowledge_map' || operation === 'chapter_detect' ? TOKEN_BUDGETS.chapter : operation === 'quiz_gen' ? TOKEN_BUDGETS.quiz : TOKEN_BUDGETS.default
+    const budget = operation === 'knowledge_map' ? TOKEN_BUDGETS.chapter : operation === 'quiz_gen' ? TOKEN_BUDGETS.quiz : TOKEN_BUDGETS.default
     parts.push(`[Relevant document excerpts]\n${operation === 'knowledge_map' ? firstAndLastSlices(joined, budget) : trimToTokens(joined, budget)}`)
   }
   return parts.join('\n\n')
@@ -178,17 +177,6 @@ function buildSystemPrompt(op: AIOperation, options?: { isFollowUp?: boolean }):
         ' Generate exactly 3 multiple-choice questions based ONLY on the provided page content. ' +
         'Questions must test understanding of the key ideas on this page. ' +
         'Respond ONLY with JSON: {"questions":[{"question":string,"options":[string × 4],"correct_idx":number,"explanation":string}]}.'
-      )
-    case 'chapter_detect':
-      return (
-        base +
-        ' You are an expert textbook curriculum and document structure analyzer. ' +
-        'Extract the chapters of the book and the subtopics within each, using the document\'s own table of contents, section headings and running titles. ' +
-        'For each subtopic, provide a short and precise explanation based strictly on the material given, along with 2-3 key points. ' +
-        'Every chapter and subtopic title MUST be copied verbatim from the book. ' +
-        'Never invent, generalise or rename entries, and never produce placeholder titles such as "Background", "Introduction", "Core Concepts" or "Practical Optimization". ' +
-        'If the excerpts contain no recognisable structure, return {"chapters":[]} rather than guessing. ' +
-        'Respond ONLY with valid JSON matching: {"chapters":[{"chapter_number":string|number,"title":string,"start_page":number,"end_page":number,"subtopics":[{"title":string,"start_page":number,"explanation":string,"key_points":[string]}]}]}.'
       )
     case 'knowledge_map':
       return (
@@ -337,23 +325,6 @@ export async function extractConcepts(
   const parsed = extractJsonBlock(res.text)
   const validated = validateConceptExtract(parsed)
   if (!validated.valid) throw new Error(`Concept extraction failed: ${validated.errors.join('; ')}`)
-  return validated.data
-}
-
-export async function detectChaptersAI(
-  prompt: string,
-  context: AIContext,
-  settings: Parameters<typeof askAI>[1],
-): Promise<ReturnType<typeof validateChapterDetect>['data']> {
-  const res = await askAI(
-    { operation: 'chapter_detect', prompt, context, jsonMode: true },
-    settings,
-  )
-  const parsed = extractJsonBlock(res.text)
-  const validated = validateChapterDetect(parsed)
-  if (!validated.valid || !validated.data) {
-    throw new Error(`Chapter detection validation failed: ${validated.errors.join('; ')}`)
-  }
   return validated.data
 }
 

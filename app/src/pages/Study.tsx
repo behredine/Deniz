@@ -21,7 +21,7 @@ import { TutorPanel } from '../components/ai/TutorPanel'
 import { AskDenizFloatingButton } from '../components/reader/AskDenizFloatingButton'
 import { getDocumentFile } from '../lib/readerFile'
 import {
-  BookOpen, Brain, ChevronLeft, ChevronRight, FileText, ListChecks,
+  BookOpen, ChevronLeft, ChevronRight, FileText, ListChecks,
   Maximize2, Minimize2, PanelRight, X, Moon, Sun,
 } from 'lucide-react'
 import { clsx } from 'clsx'
@@ -295,20 +295,6 @@ export function StudyPage({ documentId }: { documentId: string }) {
           </Button>
 
           {/* Knowledge map jump */}
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-7 w-7 rounded-full"
-            onClick={() => {
-              void toggleFullscreen(false)
-              app.setRoute({ name: 'map', documentId: document.id })
-            }}
-            title="Smart Contents (Ctrl+Shift+M)"
-            aria-label="Smart Contents"
-          >
-            <Brain size={13} />
-          </Button>
-
           <div className="h-3.5 w-px bg-slate-200 dark:bg-slate-700/80 mx-0.5" />
 
           {/* Eye-care Theme toggle */}
@@ -480,9 +466,6 @@ export function StudyPage({ documentId }: { documentId: string }) {
           </Button>
           <Button variant="ghost" size="icon" onClick={() => app.setRoute({ name: 'quizzes', documentId: document.id })} title="Quick quiz">
             <ListChecks size={14} />
-          </Button>
-          <Button variant="ghost" size="icon" onClick={() => app.setRoute({ name: 'map', documentId: document.id })} title="Smart contents (Ctrl+Shift+M)">
-            <Brain size={14} />
           </Button>
           <Button
             variant={panelOpen ? 'primary' : 'ghost'}

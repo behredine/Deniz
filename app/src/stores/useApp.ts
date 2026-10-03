@@ -7,7 +7,6 @@ export type Route =
   | { name: 'home' }
   | { name: 'library' }
   | { name: 'study'; documentId: string }
-  | { name: 'map'; documentId: string }
   | { name: 'quizzes'; documentId?: string }
   | { name: 'progress' }
   | { name: 'notebooks'; documentId?: string }
@@ -20,7 +19,6 @@ const ROUTE_LABELS: Record<Route['name'], string> = {
   home: 'Home',
   library: 'Library',
   study: 'Reader',
-  map: 'Contents',
   quizzes: 'Quizzes',
   progress: 'Progress',
   notebooks: 'Notebooks',

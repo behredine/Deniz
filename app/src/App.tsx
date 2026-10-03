@@ -6,7 +6,6 @@ import { AppShell } from './components/layout/AppShell'
 import { HomePage } from './pages/Home'
 import { LibraryPage } from './pages/Library'
 import { StudyPage } from './pages/Study'
-import { SmartContentsPage } from './pages/SmartContents'
 import { QuizzesPage } from './pages/Quizzes'
 import { ProgressPage } from './pages/Progress'
 import { NotebooksPage } from './pages/Notebooks'
@@ -51,12 +50,6 @@ export default function App() {
         } else {
           setRoute({ name: 'library' })
         }
-        return
-      }
-      // Ctrl/Cmd+Shift+M — knowledge map
-      if (mod && e.shiftKey && e.key.toLowerCase() === 'm') {
-        e.preventDefault()
-        if (doc) setRoute({ name: 'map', documentId: doc.id })
         return
       }
       // Ctrl/Cmd+Shift+Q — quick quiz
@@ -149,7 +142,6 @@ export default function App() {
         {route.name === 'home' && <HomePage />}
         {route.name === 'library' && <LibraryPage />}
         {route.name === 'study' && <StudyPage key={route.documentId} documentId={route.documentId} />}
-        {route.name === 'map' && <SmartContentsPage documentId={route.documentId} />}
         {route.name === 'quizzes' && <QuizzesPage documentId={route.documentId} />}
         {route.name === 'progress' && <ProgressPage />}
         {route.name === 'notebooks' && <NotebooksPage documentId={route.documentId} />}

@@ -96,9 +96,6 @@ export function LibraryPage() {
                     <BookOpen size={13} />
                     {d.last_page > 1 ? 'Continue' : 'Open'}
                   </Button>
-                  <Button size="sm" variant="ghost" onClick={() => setRoute({ name: 'map', documentId: d.id })}>
-                    Map
-                  </Button>
                   <Button
                     size="sm"
                     variant="ghost"
