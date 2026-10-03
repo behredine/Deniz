@@ -83,6 +83,10 @@ export function StudyPage({ documentId }: { documentId: string }) {
   // re-renders and document changes; only a fullscreen toggle overrides it.
   const PANEL_MIN = 300
   const PANEL_DEFAULT = 410
+  // Chat text stops being readable long before the window runs out, so the
+  // conversation keeps a comfortable measure and is centred in whatever space
+  // the panel has. Full screen therefore widens the surround, not the column.
+  const CHAT_MAX_WIDTH = 880
   const [panelWidth, setPanelWidth] = useState(PANEL_DEFAULT)
   const [panelResizing, setPanelResizing] = useState(false)
 
@@ -688,12 +692,25 @@ export function StudyPage({ documentId }: { documentId: string }) {
               className="absolute inset-y-0 left-0 z-30 w-1.5 cursor-col-resize bg-transparent transition-colors hover:bg-teal-500/50 focus-visible:bg-teal-500/60 focus-visible:outline-none"
             />
           )}
-          <div className="flex h-full min-h-0 w-full min-w-0 flex-col">
-            <TutorPanel
-              onClose={() => setPanel(false)}
-              onToggleFullscreen={togglePanelFullscreen}
-              isFullscreen={panelFullscreen}
-            />
+          <div
+            className={clsx(
+              'flex h-full min-h-0 w-full min-w-0',
+              panelFullscreen && 'justify-center bg-slate-100 dark:bg-slate-950',
+            )}
+          >
+            <div
+              className={clsx(
+                'flex h-full min-w-0 w-full flex-col',
+                panelFullscreen && 'bg-white dark:bg-slate-900 shadow-[0_0_0_1px_rgba(15,23,42,0.06)]',
+              )}
+              style={{ maxWidth: CHAT_MAX_WIDTH }}
+            >
+              <TutorPanel
+                onClose={() => setPanel(false)}
+                onToggleFullscreen={togglePanelFullscreen}
+                isFullscreen={panelFullscreen}
+              />
+            </div>
           </div>
         </aside>
       </div>
