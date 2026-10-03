@@ -27,6 +27,10 @@
       "allow": [
         { "url": "http://127.0.0.1:20128/**" },
         { "url": "http://localhost:20128/**" },
+        { "url": "http://127.0.0.1:11434/**" },
+        { "url": "http://localhost:11434/**" },
+        { "url": "http://127.0.0.1:20129/**" },
+        { "url": "http://localhost:20129/**" },
         { "url": "https://**" }
       ]
     }

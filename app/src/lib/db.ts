@@ -234,6 +234,7 @@ CREATE TABLE IF NOT EXISTS ai_providers (
   kind        TEXT NOT NULL,
   api_key     TEXT NOT NULL DEFAULT '',
   base_url    TEXT,
+  model       TEXT,
   enabled     INTEGER NOT NULL DEFAULT 1,
   created_at  TEXT NOT NULL
 );
@@ -280,6 +281,14 @@ export async function getDB(): Promise<SqlJsDb> {
       const saved = await forage.getItem<Uint8Array>('deniz.db')
       const db = saved ? new SQL.Database(saved) : new SQL.Database()
       db.run(SCHEMA)
+      // sql-wasm only ever runs CREATE TABLE IF NOT EXISTS, so columns added
+      // to SCHEMA after a user's database was created need an explicit,
+      // idempotent ALTER. `model` was added for per-provider model ids.
+      try {
+        db.run('ALTER TABLE ai_providers ADD COLUMN model TEXT')
+      } catch {
+        /* column already present */
+      }
       await persist(db)
       return { db }
     })()

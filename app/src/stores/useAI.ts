@@ -5,6 +5,7 @@ import { create } from 'zustand'
 import type { AIProvider, Conversation, Message } from '../types'
 import { exec, queryAll } from '../lib/db'
 import { defaultAIProvider, isDefaultAIProvider } from '../lib/ai/omniroute'
+import { isLocalBaseUrl } from '../lib/ai/providers'
 
 interface AIState {
   providers: AIProvider[]
@@ -25,7 +26,9 @@ interface AIState {
   openBookConversation: (documentId: string, title?: string) => Promise<void>
   startNewBookConversation: (documentId: string, title?: string) => Promise<void>
   resetActiveConversation: () => void
-  addMessage: (m: Omit<Message, 'id' | 'created_at'>) => Promise<void>
+  addMessage: (m: Omit<Message, 'id' | 'created_at'>) => Promise<string>
+  /** Appends or replaces text of an existing message; used for streaming. */
+  updateMessage: (id: string, content: string) => Promise<void>
 }
 
 export const useAI = create<AIState>((set, get) => ({
@@ -45,7 +48,10 @@ export const useAI = create<AIState>((set, get) => ({
       'SELECT * FROM ai_providers ORDER BY created_at',
     )
     const storedProviders = rows.map((r) => ({ ...r, enabled: r.enabled === 1 }))
-    const activeStored = storedProviders.find((p) => p.enabled)
+    // A local provider is reachable without an API key; an empty key must not
+    // disqualify it, otherwise the saved Ollama setup silently disappears and
+    // the default cloud provider takes over.
+    const activeStored = storedProviders.find((p) => p.enabled && (p.api_key || isLocalBaseUrl(p.base_url)))
     const active = activeStored ?? defaultAIProvider
     const providers = [
       { ...defaultAIProvider, enabled: !activeStored },
@@ -57,11 +63,11 @@ export const useAI = create<AIState>((set, get) => ({
   saveProvider: async (p) => {
     const id = p.id ?? crypto.randomUUID()
     await exec(
-      `INSERT INTO ai_providers (id, name, kind, api_key, base_url, enabled, created_at)
-       VALUES (?,?,?,?,?,?,?)
+      `INSERT INTO ai_providers (id, name, kind, api_key, base_url, model, enabled, created_at)
+       VALUES (?,?,?,?,?,?,?,?)
        ON CONFLICT(id) DO UPDATE SET name=excluded.name, kind=excluded.kind, api_key=excluded.api_key,
-         base_url=excluded.base_url, enabled=excluded.enabled`,
-      [id, p.name, p.kind, p.api_key, p.base_url ?? null, p.enabled ? 1 : 0, new Date().toISOString()],
+         base_url=excluded.base_url, model=excluded.model, enabled=excluded.enabled`,
+      [id, p.name, p.kind, p.api_key, p.base_url ?? null, p.model ?? null, p.enabled ? 1 : 0, new Date().toISOString()],
     )
     await get().loadProviders()
   },
@@ -224,5 +230,13 @@ export const useAI = create<AIState>((set, get) => ({
       m.conversation_id,
     ])
     set((s) => ({ messages: [...s.messages, { ...m, id, created_at: now }] }))
+    return id
+  },
+
+  updateMessage: async (id, content) => {
+    await exec('UPDATE messages SET content = ?1 WHERE id = ?2', [content, id])
+    set((s) => ({
+      messages: s.messages.map((msg) => (msg.id === id ? { ...msg, content } : msg)),
+    }))
   },
 }))

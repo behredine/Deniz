@@ -1,6 +1,6 @@
 [package]
 name = "deniz"
-version = "0.3.3"
+version = "0.3.4"
 description = "Deniz — sea of knowledge"
 edition = "2021"
 

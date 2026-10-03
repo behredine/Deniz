@@ -33,6 +33,18 @@ export interface ChatOptions {
   jsonMode?: boolean
   /** Request timeout; long generations need more than the default. */
   timeoutMs?: number
+  /**
+   * JSON Schema for grammar-constrained decoding. Strongly recommended for
+   * small local models, which otherwise drift out of the required shape over
+   * long generations.
+   */
+  jsonSchema?: Record<string, unknown>
+  /**
+   * When provided, the request is streamed and each content delta is passed
+   * here as it arrives. Local CPU models are slow enough that a blocking
+   * request reads as a frozen UI, so streaming is effectively mandatory.
+   */
+  onDelta?: (chunk: string) => void
 }
 
 const OPENAI_URL = 'https://api.openai.com/v1'
@@ -87,6 +99,186 @@ function countTokens(text: string): number {
   return Math.max(1, Math.ceil(text.length / 4))
 }
 
+/** Loopback OpenAI-compatible server (Ollama, llama.cpp, LM Studio). */
+export function isLocalBaseUrl(base?: string): boolean {
+  if (!base) return false
+  return /^https?:\/\/(127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\])(:\d+)?(\/|$)/i.test(base.trim())
+}
+
+/** Ollama serves `/api/chat` at the server root, not under the `/v1` prefix. */
+function ollamaNativeUrl(base: string): string {
+  return `${base.replace(/\/+$/, '').replace(/\/v\d+$/, '')}/api/chat`
+}
+
+const ollamaProbe = new Map<string, boolean>()
+
+/**
+ * Detect whether a loopback base URL is Ollama, by asking for `/api/tags`.
+ *
+ * This matters because Ollama's OpenAI-compatible `/v1` route handles
+ * `json_schema` inconsistently: across repeated probes against 0.35.1 it
+ * alternately returned a 400, a 200 with corrupt bytes, and (for plain
+ * `format`) a 200 with the constraint silently ignored. The native
+ * `/api/chat` route was consistent every time, so detection lets us skip the
+ * unreliable route instead of gambling on its error behaviour.
+ */
+async function isOllamaServer(base: string): Promise<boolean> {
+  const url = ollamaNativeUrl(base).replace(/\/api\/chat$/, '/api/tags')
+  const cached = ollamaProbe.get(url)
+  if (cached !== undefined) return cached
+  let result = false
+  try {
+    const res = await networkFetch(url, { method: 'GET' }, 3000)
+    if (res.ok) {
+      const json = (await res.json()) as { models?: unknown[] }
+      result = Array.isArray(json?.models)
+    }
+  } catch {
+    result = false
+  }
+  ollamaProbe.set(url, result)
+  return result
+}
+
+interface OllamaChunk {
+  message?: { content?: string }
+  done?: boolean
+  prompt_eval_count?: number
+  eval_count?: number
+}
+
+/**
+ * Ollama-native `/api/chat` request. This is the only path that applies
+ * grammar-constrained decoding: the `/v1` OpenAI-compatible route accepts a
+ * `format` field but does not enforce it.
+ *
+ * Streaming frames are newline-delimited JSON (not SSE), so they are parsed
+ * line by line; the final frame carries `done: true` plus token counts.
+ */
+async function ollamaNativeChat(
+  base: string,
+  messages: ChatMessage[],
+  opts: ChatOptions,
+  model: string,
+  kind: AIProviderKind,
+  started: number,
+): Promise<ChatResult | null> {
+  const body: Record<string, unknown> = {
+    model,
+    messages,
+    stream: !!opts.onDelta,
+    // 4096 is Ollama's default and fits a 3B model in modest RAM; pinning it
+    // avoids a surprise context shrink raising latency mid-answer.
+    options: { num_ctx: 4096 },
+  }
+  if (opts.jsonSchema) body.format = opts.jsonSchema
+  if (opts.temperature !== undefined) body.options = { ...(body.options as object), temperature: opts.temperature }
+
+  const res = await networkFetch(
+    ollamaNativeUrl(base),
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    },
+    opts.timeoutMs,
+  )
+  if (!res.ok) throw new Error(await responseError(res))
+
+  const promptTokens = countTokens(messages.map((m) => m.content).join(' '))
+  let text = ''
+  let tokensIn = promptTokens
+  let tokensOut = 0
+
+  if (!opts.onDelta) {
+    const json = (await res.json()) as OllamaChunk & { message?: { content?: string } }
+    text = json.message?.content ?? ''
+    tokensIn = json.prompt_eval_count ?? promptTokens
+    tokensOut = json.eval_count ?? countTokens(text)
+  } else {
+    const reader = (res.body as ReadableStream<Uint8Array>).getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const lines = buffer.split('\n')
+      buffer = lines.pop() ?? ''
+      for (const raw of lines) {
+        const line = raw.trim()
+        if (!line) continue
+        try {
+          const frame = JSON.parse(line) as OllamaChunk
+          const delta = frame.message?.content
+          if (delta) {
+            text += delta
+            opts.onDelta(delta)
+          }
+          if (frame.prompt_eval_count !== undefined) tokensIn = frame.prompt_eval_count
+          if (frame.eval_count !== undefined) tokensOut = frame.eval_count
+        } catch {
+          /* ignore malformed frame */
+        }
+      }
+    }
+    if (!tokensOut) tokensOut = countTokens(text)
+  }
+
+  return {
+    text,
+    model,
+    provider: kind,
+    tokensIn,
+    tokensOut,
+    cached: false,
+    latencyMs: Date.now() - started,
+  }
+}
+
+/**
+ * Consume an OpenAI-compatible SSE stream, invoking onDelta per content
+ * chunk. Frames that are not JSON (keep-alives, partial lines) are skipped
+ * rather than aborting the whole response.
+ */
+async function readSse(res: Response, onDelta: (chunk: string) => void): Promise<string> {
+  const body = res.body as ReadableStream<Uint8Array> | null
+  if (!body) {
+    const json = (await res.json()) as { choices?: { message?: { content?: string } }[] }
+    const text = json.choices?.[0]?.message?.content ?? ''
+    if (text) onDelta(text)
+    return text
+  }
+  const reader = body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let out = ''
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+    const lines = buffer.split('\n')
+    buffer = lines.pop() ?? ''
+    for (const raw of lines) {
+      const line = raw.trim()
+      if (!line.startsWith('data:')) continue
+      const data = line.slice(5).trim()
+      if (data === '[DONE]') return out
+      try {
+        const frame = JSON.parse(data) as { choices?: { delta?: { content?: string } }[] }
+        const delta = frame.choices?.[0]?.delta?.content
+        if (delta) {
+          out += delta
+          onDelta(delta)
+        }
+      } catch {
+        /* ignore malformed frame */
+      }
+    }
+  }
+  return out
+}
+
 async function networkFetch(url: string, init: RequestInit, timeoutMs = 60000): Promise<Response> {
   // Under Tauri use the HTTP plugin to avoid CORS restrictions.
   try {
@@ -129,7 +321,7 @@ export async function createProvider(p: AIProvider): Promise<ProviderClient> {
 
   return {
     kind: p.kind,
-    defaultModel: openAIModelFor(p.kind),
+    defaultModel: p.model || openAIModelFor(p.kind),
     async chat(messages, opts): Promise<ChatResult> {
       const started = Date.now()
       if (p.kind === 'anthropic') {
@@ -221,12 +413,15 @@ export async function createProvider(p: AIProvider): Promise<ProviderClient> {
 
 
       // OpenAI-compatible (openai, openrouter, groq, custom).
-      let initialModel = opts.model || (isDefaultAIProvider(p) ? GOOGLE_MODEL : openAIModelFor(p.kind))
+      let initialModel = opts.model || p.model || (isDefaultAIProvider(p) ? GOOGLE_MODEL : openAIModelFor(p.kind))
       if (isDefaultAIProvider(p)) {
         if (!opts.model || opts.model === 'auto' || opts.model === 'gpt-4o-mini' || opts.model.includes('gemini-2.5')) {
           initialModel = GOOGLE_MODEL
         }
-      } else if (initialModel.includes('gemini-2.5-flash')) {
+      } else if (!p.model && initialModel.includes('gemini-2.5-flash')) {
+        // Only rewrite when the caller did not pin a model. An explicit
+        // provider model is authoritative and must never be renamed, or a
+        // local server ends up being asked for a cloud model id.
         initialModel = initialModel.replace('gemini-2.5-flash', GOOGLE_MODEL)
       }
 
@@ -234,7 +429,15 @@ export async function createProvider(p: AIProvider): Promise<ProviderClient> {
         ? ['deniz-study', initialModel, ...GOOGLE_FALLBACK_MODELS.filter((m) => m !== initialModel), 'gemini-3.1-flash-lite-preview']
         : [initialModel]
 
+      // Grammar-constrained output against Ollama must go through the native
+      // `/api/chat` route. Probe once and short-circuit the unreliable `/v1`
+      // path entirely rather than relying on how it fails.
+      if (opts.jsonSchema && isLocalBaseUrl(p.base_url) && (await isOllamaServer(p.base_url as string))) {
+        return ollamaNativeChat(base, messages, opts, initialModel, p.kind, started)
+      }
+
       let lastError = ''
+      let usedOllamaFormat = false
       for (const model of candidateModels) {
         const body: Record<string, unknown> = {
           model,
@@ -242,14 +445,43 @@ export async function createProvider(p: AIProvider): Promise<ProviderClient> {
           temperature: opts.temperature ?? 0.7,
           max_tokens: opts.maxTokens ?? 4096,
         }
-        if (opts.jsonMode) body.response_format = { type: 'json_object' }
+        if (opts.jsonMode) {
+          body.response_format = { type: 'json_object' }
+          // Grammar-constrained decoding is opt-in per schema, but when a
+          // schema is supplied it replaces the loose json_object hint.
+          if (opts.jsonSchema) {
+            body.response_format = {
+              type: 'json_schema',
+              json_schema: { name: 'response', strict: true, schema: opts.jsonSchema },
+            }
+          }
+        }
+        if (opts.onDelta) body.stream = true
+        const request = () =>
+          networkFetch(
+            `${base}/chat/completions`,
+            {
+              method: 'POST',
+              headers: headers(),
+              body: JSON.stringify(body),
+            },
+            opts.timeoutMs,
+          )
         try {
-          const res = await networkFetch(`${base}/chat/completions`, {
-            method: 'POST',
-            headers: headers(),
-            body: JSON.stringify(body),
-          })
+          const res = await request()
           if (res.ok) {
+            if (opts.onDelta) {
+              const text = await readSse(res, opts.onDelta)
+              return {
+                text,
+                model,
+                provider: p.kind,
+                tokensIn: countTokens(messages.map((m) => m.content).join(' ')),
+                tokensOut: countTokens(text),
+                cached: false,
+                latencyMs: Date.now() - started,
+              }
+            }
             const json = (await res.json()) as {
               choices?: { message?: { content?: string } }[]
               usage?: { prompt_tokens: number; completion_tokens: number }
@@ -272,6 +504,22 @@ export async function createProvider(p: AIProvider): Promise<ProviderClient> {
             }
           }
           lastError = await responseError(res)
+          // Ollama's OpenAI-compatible endpoint rejects
+          // `response_format.json_schema` with a 400, and — verified against
+          // Ollama 0.35.1 — silently IGNORES a top-level `format` field on
+          // that same endpoint (HTTP 200 with prose, no schema applied). The
+          // only dialect that actually grammar-constrains output is the native
+          // `/api/chat` endpoint. Fall back to it before giving up.
+          if (res.status === 400 && opts.jsonSchema && !usedOllamaFormat) {
+            usedOllamaFormat = true
+            try {
+              const native = await ollamaNativeChat(base, messages, opts, model, p.kind, started)
+              if (native) return native
+              lastError = 'Local server does not support Ollama\'s /api/chat endpoint.'
+            } catch (nativeErr) {
+              lastError = nativeErr instanceof Error ? nativeErr.message : String(nativeErr)
+            }
+          }
           if (res.status === 400 && !lastError.includes('not supported') && !lastError.includes('is no longer available')) {
             break
           }

@@ -12,6 +12,7 @@ import { Field, Input, Select } from '../components/ui/input'
 import { PageHeader } from '../components/layout/AppShell'
 import { KeyRound, Plus, ShieldCheck, Trash2 } from 'lucide-react'
 import { defaultAIStatus, registerOmniRouteKey, isDefaultAIProvider } from '../lib/ai/omniroute'
+import { isLocalBaseUrl } from '../lib/ai/providers'
 
 const PROVIDER_KINDS: { value: AIProviderKind; label: string }[] = [
   { value: 'openai', label: 'OpenAI' },
@@ -31,6 +32,7 @@ export function SettingsPage() {
   const [providerName, setProviderName] = useState('')
   const [providerKind, setProviderKind] = useState<AIProviderKind>('openai')
   const [baseUrl, setBaseUrl] = useState('')
+  const [providerModel, setProviderModel] = useState('')
   const [usage, setUsage] = useState<{ tokens: number; cost: number; calls: number; cached: number } | null>(null)
   const [defaultStatus, setDefaultStatus] = useState<'online' | 'offline'>('offline')
 
@@ -54,17 +56,23 @@ export function SettingsPage() {
   }, [loadProviders])
 
   const addProvider = async () => {
-    if (!apiKey.trim()) return
+    // A loopback provider (Ollama / llama.cpp / LM Studio) needs no API key, so
+    // only cloud providers are required to supply one.
+    const localEndpoint = isLocalBaseUrl(baseUrl.trim())
+    if (!apiKey.trim() && !localEndpoint) return
+    if (localEndpoint && !providerModel.trim()) return
     await saveProvider({
       name: providerName.trim() || PROVIDER_KINDS.find((k) => k.value === providerKind)?.label || 'AI Provider',
       kind: providerKind,
       api_key: apiKey.trim(),
       base_url: baseUrl.trim() || undefined,
+      model: providerModel.trim() || undefined,
       enabled: true,
     })
     if (providerKind !== 'custom') void registerOmniRouteKey(providerKind, apiKey.trim())
     setApiKey('')
     setBaseUrl('')
+    setProviderModel('')
   }
 
   return (
@@ -103,7 +111,7 @@ export function SettingsPage() {
                     <div className="text-[11px] text-slate-400">
                       {isDefault
                         ? `Ready to study · ${defaultStatus === 'online' ? 'Active' : 'Initializing…'}`
-                        : `${p.kind} · key ${p.api_key ? `••••${p.api_key.slice(-4)}` : 'no key'}`}
+                        : `${p.kind} · ${p.model ? `model ${p.model}` : p.api_key ? `key ••••${p.api_key.slice(-4)}` : 'no key'}`}
                       {activeProvider?.id === p.id && <span className="ml-2 font-medium text-emerald-500">active</span>}
                     </div>
                   </div>
@@ -135,22 +143,45 @@ export function SettingsPage() {
                   <Input value={providerName} onChange={(e) => setProviderName(e.target.value)} placeholder="My provider" />
                 </Field>
               </div>
-              <Field label="API key" hint="Stored locally on this device — never exposed to the frontend bundle or sent anywhere except the provider.">
+              <Field
+                label="API key"
+                hint={
+                  isLocalBaseUrl(baseUrl.trim())
+                    ? 'Optional for local servers — leave empty. Ollama and llama.cpp do not authenticate.'
+                    : 'Stored locally on this device — never exposed to the frontend bundle or sent anywhere except the provider.'
+                }
+              >
                 <Input
                   value={apiKey}
                   onChange={(e) => setApiKey(e.target.value)}
                   type="password"
-                  placeholder="sk-…"
+                  placeholder={isLocalBaseUrl(baseUrl.trim()) ? 'not required' : 'sk-…'}
                   autoComplete="off"
                 />
               </Field>
-              <Field label="Base URL (optional, for custom providers)">
+              <Field
+                label="Base URL (optional, for custom providers)"
+                hint="Local model servers use http://127.0.0.1:11434/v1 (Ollama)."
+              >
                 <Input
                   value={baseUrl}
                   onChange={(e) => setBaseUrl(e.target.value)}
                   placeholder="https://api.example.com/v1"
                 />
               </Field>
+              {isLocalBaseUrl(baseUrl.trim()) && (
+                <Field
+                  label="Model"
+                  hint="Required for local servers. Run `ollama list` to see installed models."
+                >
+                  <Input
+                    value={providerModel}
+                    onChange={(e) => setProviderModel(e.target.value)}
+                    placeholder="qwen2.5:3b"
+                    autoComplete="off"
+                  />
+                </Field>
+              )}
               <div className="flex items-center justify-between">
                 <Select
                   value={settings.ai_default_strategy}

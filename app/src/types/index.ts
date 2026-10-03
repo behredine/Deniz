@@ -179,6 +179,13 @@ export interface AIProvider {
   kind: AIProviderKind
   api_key: string
   base_url?: string
+  /**
+   * Explicit model id sent to the provider. Required in practice for local
+   * OpenAI-compatible servers (Ollama, llama.cpp): without it the router has
+   * no registry entry for `custom` providers and falls back to a cloud model
+   * name the local server has never heard of.
+   */
+  model?: string
   enabled: boolean
 }
 
@@ -300,6 +307,8 @@ export interface CompiledSection {
   takeaway?: string
   diagram?: string
   layout?: '2-column' | 'single' | 'split-card' | 'hero-math'
+  objectives?: string[]
+  self_assessment?: string[]
 }
 
 export interface CompiledChapter {

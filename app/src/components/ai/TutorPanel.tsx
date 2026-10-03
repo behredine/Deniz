@@ -237,6 +237,15 @@ export function TutorPanel({
           }),
         })
       } else {
+        // Stream the reply into a placeholder message. On a CPU-only local
+        // model a non-streaming request leaves the panel blank for minutes,
+        // which reads as a hang, so chat always streams when possible.
+        let streamBuffer = ''
+        let streamId: string | null = null
+        let lastFlush = 0
+        // onDelta is fire-and-forget (the transport must not await UI writes),
+        // so serialize the writes and drain the queue before the final write.
+        let writeChain: Promise<unknown> = Promise.resolve()
         const res = await askAI(
           {
             operation: 'chat',
@@ -244,18 +253,42 @@ export function TutorPanel({
             context: aiContext,
             history: priorHistory,
             modelOverride: settings.ai_model !== 'auto' ? settings.ai_model : undefined,
+            onDelta: (chunk) => {
+              streamBuffer += chunk
+              const nowMs = Date.now()
+              // Throttle DB writes: a token every few ms would otherwise issue
+              // hundreds of writes per second against sql-wasm.
+              if (nowMs - lastFlush < 120 && streamBuffer.length < 64) return
+              lastFlush = nowMs
+              writeChain = writeChain.then(async () => {
+                if (!streamId) {
+                  streamId = await useAI.getState().addMessage({
+                    conversation_id: convId,
+                    role: 'assistant',
+                    content: streamBuffer,
+                  })
+                } else {
+                  await useAI.getState().updateMessage(streamId, streamBuffer)
+                }
+              })
+            },
           },
           { provider: activeProvider, providerKind: activeProvider.kind, strategy: 'balanced' },
         )
-        await addMessage({
-          conversation_id: convId,
-          role: 'assistant',
-          content: res.text,
-          model: res.model,
-          provider: res.provider,
-          tokens_in: res.tokensIn,
-          tokens_out: res.tokensOut,
-        })
+        await writeChain
+        if (streamId) {
+          await useAI.getState().updateMessage(streamId, res.text)
+        } else {
+          await addMessage({
+            conversation_id: convId,
+            role: 'assistant',
+            content: res.text,
+            model: res.model,
+            provider: res.provider,
+            tokens_in: res.tokensIn,
+            tokens_out: res.tokensOut,
+          })
+        }
       }
     } catch (e) {
       console.error(e)
