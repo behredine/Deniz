@@ -162,7 +162,7 @@ async function ollamaNativeChat(
   model: string,
   kind: AIProviderKind,
   started: number,
-): Promise<ChatResult | null> {
+): Promise<ChatResult> {
   const body: Record<string, unknown> = {
     model,
     messages,
@@ -513,9 +513,7 @@ export async function createProvider(p: AIProvider): Promise<ProviderClient> {
           if (res.status === 400 && opts.jsonSchema && !usedOllamaFormat) {
             usedOllamaFormat = true
             try {
-              const native = await ollamaNativeChat(base, messages, opts, model, p.kind, started)
-              if (native) return native
-              lastError = 'Local server does not support Ollama\'s /api/chat endpoint.'
+              return await ollamaNativeChat(base, messages, opts, model, p.kind, started)
             } catch (nativeErr) {
               lastError = nativeErr instanceof Error ? nativeErr.message : String(nativeErr)
             }

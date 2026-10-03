@@ -193,7 +193,15 @@ export function SettingsPage() {
                   ]}
                   className="max-w-xs"
                 />
-                <Button onClick={addProvider} disabled={!apiKey.trim()}>
+                <Button
+                  onClick={addProvider}
+                  disabled={
+                    !(
+                      apiKey.trim() ||
+                      (isLocalBaseUrl(baseUrl.trim()) && providerModel.trim())
+                    )
+                  }
+                >
                   <Plus size={13} /> Add provider
                 </Button>
               </div>
