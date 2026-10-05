@@ -4,6 +4,7 @@
 import { create } from 'zustand'
 import type { AudioTrack, Playlist } from '../types'
 import { exec, queryAll } from '../lib/db'
+import { trackAudioPlayed } from '../lib/telemetry'
 
 interface AudioState {
   tracks: AudioTrack[]
@@ -88,6 +89,7 @@ export const useAudio = create<AudioState>((set, get) => ({
       s.next()
     }
     set({ queue: q, currentIndex: idx, playing: true, currentTime: 0 })
+    trackAudioPlayed(track.source === 'local' ? 'focus' : 'ambient')
     void el.play().catch(() => set({ playing: false }))
   },
 
