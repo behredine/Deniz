@@ -359,3 +359,104 @@ function extractKeywords(text: string, n: number): string[] {
     .slice(0, n)
     .map(([w]) => w)
 }
+
+/**
+ * Retrieves context for a quiz based on a user-provided topic, chapter, unit, or page range.
+ */
+export async function retrieveQuizTopicContext(opts: {
+  documentId: string
+  topic?: string
+  sectionId?: string
+  maxChunks?: number
+}): Promise<RetrievedContext & { detectedPages?: string }> {
+  const maxChunks = opts.maxChunks ?? 8
+  const chunks: string[] = []
+  const topicTrimmed = (opts.topic ?? '').trim()
+  let title = topicTrimmed || 'Chapter 1'
+  let detectedPages: string | undefined
+
+  const isFrontMatterText = (text: string) =>
+    /dedicated to|this book is dedicated|\bfor my (wife|husband|parents|children|family)\b|\bto my (wife|husband|parents|children|family)\b|in memory of|copyright\s*©|all rights reserved|isbn\s*[\d-]/i.test(
+      text,
+    )
+
+  // 1. Explicit page range: "pages 10-25", "p. 14-20", "page 40"
+  const rangeMatch = topicTrimmed.match(/(?:pages?|p\.?)\s*(\d+)(?:\s*(?:-|to)\s*(\d+))?/i)
+  if (rangeMatch) {
+    const startP = parseInt(rangeMatch[1], 10)
+    const endP = rangeMatch[2] ? parseInt(rangeMatch[2], 10) : startP + 4
+    const fromP = Math.max(1, Math.min(startP, endP))
+    const toP = Math.max(fromP, Math.max(startP, endP))
+    const pages = await queryAll<{ page_number: number; text: string }>(
+      'SELECT page_number, text FROM document_pages WHERE document_id = ?1 AND page_number BETWEEN ?2 AND ?3 ORDER BY page_number LIMIT ?4',
+      [opts.documentId, fromP, toP, maxChunks],
+    )
+    for (const p of pages) {
+      if (p.text.trim()) chunks.push(p.text)
+    }
+    if (chunks.length > 0) {
+      detectedPages = `Pages ${fromP}–${toP}`
+      return { sectionTitle: title, chunks, detectedPages }
+    }
+  }
+
+  // 2. Explicit chapter / unit pattern: "Chapter 3", "Unit 2", "Chapter IV"
+  const chMatch = topicTrimmed.match(/(?:chapter|unit|section|part)\s*([0-9ivxlcdm]+)/i)
+  if (chMatch) {
+    const searchPattern = `%${chMatch[0]}%`
+    const hits = await queryAll<{ page_number: number; text: string }>(
+      'SELECT page_number, text FROM document_pages WHERE document_id = ?1 AND text LIKE ?2 ORDER BY page_number ASC LIMIT 1',
+      [opts.documentId, searchPattern],
+    )
+    if (hits[0]) {
+      const startP = hits[0].page_number
+      const pages = await queryAll<{ page_number: number; text: string }>(
+        'SELECT page_number, text FROM document_pages WHERE document_id = ?1 AND page_number BETWEEN ?2 AND ?3 ORDER BY page_number LIMIT ?4',
+        [opts.documentId, startP, startP + maxChunks - 1, maxChunks],
+      )
+      for (const p of pages) {
+        if (!isFrontMatterText(p.text)) chunks.push(p.text)
+      }
+      if (chunks.length > 0) {
+        detectedPages = `Pages ${startP}–${startP + pages.length - 1}`
+        return { sectionTitle: title, chunks, detectedPages }
+      }
+    }
+  }
+
+  // 3. Keyword-based search for topics e.g. "Photosynthesis", "Derivatives", "Thermodynamics"
+  if (topicTrimmed) {
+    const keywords = extractKeywords(topicTrimmed, 5)
+    if (keywords.length > 0) {
+      const whereParts = keywords.map((_, idx) => `text LIKE ?${idx + 2}`)
+      const params: unknown[] = [opts.documentId, ...keywords.map((k) => `%${k}%`)]
+      const matches = await queryAll<{ page_number: number; text: string }>(
+        `SELECT page_number, text FROM document_pages WHERE document_id = ?1 AND (${whereParts.join(' OR ')}) ORDER BY page_number ASC LIMIT 30`,
+        params,
+      )
+      // Rank pages by keyword density
+      const scored = matches
+        .map((m) => {
+          const lower = m.text.toLowerCase()
+          const count = keywords.reduce((sum, kw) => sum + (lower.split(kw).length - 1), 0)
+          return { ...m, count }
+        })
+        .filter((m) => m.count > 0)
+        .sort((a, b) => b.count - a.count)
+
+      for (const item of scored.slice(0, maxChunks)) {
+        if (!isFrontMatterText(item.text)) chunks.push(item.text)
+      }
+      if (chunks.length > 0) {
+        return { sectionTitle: title, chunks }
+      }
+    }
+  }
+
+  // 4. Fallback to existing retrieveQuizContext
+  return retrieveQuizContext({
+    documentId: opts.documentId,
+    sectionId: opts.sectionId,
+    maxChunks,
+  })
+}

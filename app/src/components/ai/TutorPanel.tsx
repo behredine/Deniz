@@ -347,7 +347,7 @@ export function TutorPanel({
           <div className="min-w-0">
             <div className="text-[13px] font-semibold leading-tight truncate text-slate-900 dark:text-slate-100">Deniz AI Assistant</div>
             <div className="text-[10px] text-slate-400 truncate">
-              {document ? document.title : (hasProvider ? activeProvider.name : 'Not configured')}
+              {document ? document.title : (hasProvider ? 'Deniz AI' : 'Not configured')}
             </div>
           </div>
         </div>
@@ -538,11 +538,6 @@ export function TutorPanel({
                     <BookMarked size={12} />
                     <span>Open in Notebook</span>
                   </button>
-                </div>
-              )}
-              {m.model && m.role === 'assistant' && (
-                <div className="mt-2 flex items-center justify-between border-t border-slate-200/60 pt-1 text-[10px] text-slate-400 dark:border-slate-700/50 dark:text-slate-500">
-                  <span>{m.provider ? `${m.provider} • ` : ''}{m.model}</span>
                 </div>
               )}
             </div>

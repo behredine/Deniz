@@ -367,12 +367,22 @@ async function recordUsage(r: AIResponse, op: AIOperation): Promise<void> {
 
 // ── High-level helpers used by pages ───────────────────────────
 export async function generateQuiz(
-  context: AIContext,
+  context: AIContext & {
+    topic?: string
+    questionCount?: number
+    difficulty?: string
+  },
   settings: Parameters<typeof askAI>[1],
 ): Promise<ReturnType<typeof validateQuiz>['data']> {
-  const prompt = context.section_title
-    ? `Create a quiz on "${context.section_title}" testing understanding of key ideas and mechanisms taught in the chapter. Do not ask about book dedications, author notes, or metadata.`
-    : 'Create a quiz on the educational concepts taught in Chapter 1. Do not ask about book dedications, author notes, or metadata.'
+  const count = context.questionCount && context.questionCount > 0 ? context.questionCount : 5
+  const topicName = context.topic?.trim() || context.section_title || 'Core Educational Concepts'
+  const diffStr = context.difficulty && context.difficulty !== 'auto' ? ` at ${context.difficulty} difficulty` : ''
+
+  const prompt = `Create a high-quality ${count}-question multiple-choice quiz${diffStr} testing understanding of "${topicName}".
+Every question must test deep conceptual understanding, mechanisms, and application taught in the provided text.
+Include exactly ${count} questions in the "questions" array.
+Do not ask about dedications, author notes, publication details, or metadata.`
+
   const res = await askAI(
     {
       operation: 'quiz_gen',
@@ -382,7 +392,7 @@ export async function generateQuiz(
       // Grammar-constrained decoding: without it a small local model invents
       // its own field names (observed: `answer` instead of `correct_idx`).
       jsonSchema: QUIZ_SCHEMA.jsonSchema(),
-      maxTokens: 1600,
+      maxTokens: Math.max(1600, count * 350),
     },
     settings,
   )
@@ -396,10 +406,15 @@ export async function generateComprehensionCheck(
   context: AIContext,
   settings: Parameters<typeof askAI>[1],
 ): Promise<ReturnType<typeof validateQuiz>['data']> {
+  const pageStr = context.page_number ? `page ${context.page_number}` : 'the current page'
+  const prompt = `Create a quick 3-question active recall wake-up quiz based STRICTLY and ONLY on the content of ${pageStr}.
+All 3 questions must test concepts, facts, mechanisms, and ideas presented directly on this specific page.
+Do not ask questions about previous, subsequent, or other pages, and do not test trivia outside this page.`
+
   const res = await askAI(
     {
       operation: 'comprehension',
-      prompt: 'Create a quick comprehension check for the page I am reading.',
+      prompt,
       context,
       jsonMode: true,
       jsonSchema: COMPREHENSION_SCHEMA.jsonSchema(),

@@ -7,7 +7,6 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useApp } from '../stores/useApp'
 import { useReader } from '../stores/useReader'
 import type { Quiz } from '../types'
-import { retrieveContext } from '../lib/retrieval'
 import { generateComprehensionCheck } from '../lib/ai'
 import { useAI } from '../stores/useAI'
 import { persistQuiz } from '../lib/learning'
@@ -22,7 +21,7 @@ import { AskDenizFloatingButton } from '../components/reader/AskDenizFloatingBut
 import { getDocumentFile } from '../lib/readerFile'
 import {
   BookOpen, ChevronLeft, ChevronRight, FileText, ListChecks,
-  Maximize2, Minimize2, PanelRight, X, Moon, Sun,
+  Maximize2, Minimize2, PanelRight, X, Moon, Sun, Zap,
 } from 'lucide-react'
 import { clsx } from 'clsx'
 import { formatDuration, setWindowFullscreen } from '../lib/platform'
@@ -78,6 +77,7 @@ export function StudyPage({ documentId }: { documentId: string }) {
   const bucket = bucketFor(vw)
   const bucketRef = useRef<VwBucket | null>(null)
   const [isPdf, setIsPdf] = useState(false)
+  const [docNotFound, setDocNotFound] = useState(false)
 
   // Chat panel sizing. The width is the reader's choice, so it survives
   // re-renders and document changes; only a fullscreen toggle overrides it.
@@ -170,9 +170,14 @@ export function StudyPage({ documentId }: { documentId: string }) {
           'SELECT * FROM documents WHERE id = ?1',
           [documentId],
         )
-        if (doc) await useReader.getState().openDocument(doc)
+        if (doc) {
+          await useReader.getState().openDocument(doc)
+        } else {
+          setDocNotFound(true)
+        }
       } catch (e) {
         console.error('Failed to open document', e)
+        setDocNotFound(true)
       }
     })()
     return () => {
@@ -220,16 +225,27 @@ export function StudyPage({ documentId }: { documentId: string }) {
   const runComprehensionCheck = useCallback(async () => {
     if (!document || !ai.activeProvider || comprehension) return
     try {
-      const ctx = await retrieveContext({
-        documentId: document.id,
-        pageNumber: currentPage,
-        maxChunks: 2,
-      })
+      const { queryAll } = await import('../lib/db')
+      const pageRows = await queryAll<{ text: string }>(
+        'SELECT text FROM document_pages WHERE document_id = ?1 AND page_number = ?2',
+        [document.id, currentPage],
+      )
+      const pageText = pageRows[0]?.text?.trim()
+      const chunks = pageText ? [pageText.slice(0, 6000)] : []
+      if (chunks.length === 0 && selText) {
+        chunks.push(selText.slice(0, 5000))
+      }
+      if (chunks.length === 0) {
+        const fallback = pages[currentPage - 1]?.text?.trim()
+        if (fallback) chunks.push(fallback.slice(0, 6000))
+      }
+      if (chunks.length === 0) return
+
       const quiz = await generateComprehensionCheck(
         {
           document_id: document.id,
           page_number: currentPage,
-          chunks: ctx.chunks.slice(0, 2),
+          chunks,
           selected_text: selText ?? undefined,
         },
         { provider: ai.activeProvider, providerKind: ai.activeProvider.kind, strategy: 'balanced' },
@@ -238,7 +254,7 @@ export function StudyPage({ documentId }: { documentId: string }) {
       const persisted: Quiz = {
         id: crypto.randomUUID(),
         document_id: document.id,
-        title: `Page ${currentPage} check`,
+        title: `Page ${currentPage} Wake-up Quiz`,
         kind: 'comprehension',
         difficulty: 'auto',
         created_at: new Date().toISOString(),
@@ -257,7 +273,7 @@ export function StudyPage({ documentId }: { documentId: string }) {
     } catch (e) {
       console.error('comprehension check failed', e)
     }
-  }, [document, ai.activeProvider, comprehension, currentPage, selText])
+  }, [document, ai.activeProvider, comprehension, currentPage, selText, pages])
 
   const handleSelect = useCallback((text: string) => {
     setSelText(text)
@@ -274,6 +290,16 @@ export function StudyPage({ documentId }: { documentId: string }) {
 
   const fmt = document?.format ?? 'txt'
   const compact = bucket === 'compact'
+
+  if (docNotFound) {
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center bg-slate-50 dark:bg-slate-900">
+        <h3 className="text-base font-semibold text-slate-800 dark:text-slate-100">Document not found</h3>
+        <p className="max-w-sm text-xs text-slate-500">We couldn't open this document. It may have been removed or moved.</p>
+        <Button size="sm" onClick={() => app.setRoute({ name: 'library' })}>Return to Library</Button>
+      </div>
+    )
+  }
 
   if (!document) return <div className="flex flex-1 items-center justify-center text-sm text-slate-400">Opening document…</div>
 
@@ -527,6 +553,16 @@ export function StudyPage({ documentId }: { documentId: string }) {
             className="text-slate-600 hover:text-teal-700 dark:text-slate-400 dark:hover:text-teal-300"
           >
             <Maximize2 size={14} />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={() => void runComprehensionCheck()}
+            title={`Wake-up Quiz (Page ${currentPage})`}
+            aria-label={`Wake-up Quiz for page ${currentPage}`}
+            className="text-amber-500 hover:text-amber-600 dark:text-amber-400 dark:hover:text-amber-300"
+          >
+            <Zap size={14} />
           </Button>
           <Button variant="ghost" size="icon" onClick={() => app.setRoute({ name: 'quizzes', documentId: document.id })} title="Quick quiz">
             <ListChecks size={14} />

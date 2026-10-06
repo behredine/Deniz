@@ -6,6 +6,7 @@ import { exec, timestamp, genId } from './db'
 import { useLibrary } from '../stores/useLibrary'
 import { storeFileBlob } from './readerFile'
 import type { Document } from '../types'
+import { trackDocumentImported } from './telemetry'
 
 export async function importFiles(files: FileList | File[]): Promise<void> {
   const library = useLibrary.getState()
@@ -15,7 +16,7 @@ export async function importFiles(files: FileList | File[]): Promise<void> {
     library.updateTask(id, { name: file.name, stage: 'Reading file…', progress: 0.1 })
 
     if (!fmt) {
-      library.updateTask(id, { stage: 'Unsupported format', progress: 0, error: 'Unsupported format' })
+      library.updateTask(id, { stage: 'Unsupported file format', progress: 0, error: 'We couldn\'t open this file. It may be in an unsupported format.' })
       continue
     }
 
@@ -23,10 +24,10 @@ export async function importFiles(files: FileList | File[]): Promise<void> {
       // Persist blob for offline PDF rendering.
       await storeFileBlob(id, file)
 
-      library.updateTask(id, { stage: 'Parsing document…', progress: 0.25 })
+      library.updateTask(id, { stage: 'Reading document…', progress: 0.25 })
       const parsed = await ingestDocument(file)
 
-      library.updateTask(id, { stage: 'Extracting structure…', progress: 0.5 })
+      library.updateTask(id, { stage: 'Saving document…', progress: 0.5 })
       const now = timestamp()
       const doc: Document = {
         id,
@@ -51,7 +52,7 @@ export async function importFiles(files: FileList | File[]): Promise<void> {
       )
       library.upsertDocument(doc)
 
-      library.updateTask(id, { stage: 'Indexing pages…', progress: 0.65 })
+      library.updateTask(id, { stage: 'Indexing pages…', progress: 0.75 })
       // Store pages. Batch in transactions for speed on large docs.
       const db = await import('../lib/db').then((m) => m.getDB())
       db.run('BEGIN')
@@ -69,13 +70,12 @@ export async function importFiles(files: FileList | File[]): Promise<void> {
       }
       await persistor()
 
-library.updateTask(id, { stage: 'Indexing document structure…', progress: 0.78 })
-      // Sections come from the parsers, so this is local and fast. The same
-      // insertion path is reused by the rebuild flow.
-      const { replaceSections } = await import('./tocRebuild')
-      await replaceSections(doc.id, parsed.sections)
+      if (parsed.sections && parsed.sections.length > 0) {
+        const { replaceSections } = await import('./tocRebuild')
+        await replaceSections(doc.id, parsed.sections)
+      }
 
-      library.updateTask(id, { stage: 'Building retrieval index…', progress: 0.88 })
+      library.updateTask(id, { stage: 'Preparing for search and study…', progress: 0.88 })
       for (const c of parsed.chunks) {
         try {
           await exec(
@@ -89,7 +89,8 @@ library.updateTask(id, { stage: 'Indexing document structure…', progress: 0.78
 
       await exec('UPDATE documents SET status = ?1, updated_at = ?2 WHERE id = ?3', ['indexed', timestamp(), doc.id])
       library.upsertDocument({ ...doc, status: 'indexed' })
-      library.updateTask(id, { stage: 'Done', progress: 1 })
+      library.updateTask(id, { stage: 'Ready', progress: 1 })
+      trackDocumentImported(fmt, parsed.pages.length)
     } catch (e) {
       console.error('import failed for', file.name, e)
       await exec('UPDATE documents SET status = ?1, processing_error = ?2 WHERE id = ?3', [
@@ -97,7 +98,7 @@ library.updateTask(id, { stage: 'Indexing document structure…', progress: 0.78
         String(e).slice(0, 500),
         id,
       ]).catch(() => {})
-      library.updateTask(id, { stage: 'Failed', progress: 0, error: String(e) })
+      library.updateTask(id, { stage: 'Could not import file', progress: 0, error: 'We couldn\'t open this file. It may be damaged or in an unsupported format.' })
     }
   }
   await useLibrary.getState().refresh()

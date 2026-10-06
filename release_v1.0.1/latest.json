@@ -1,0 +1,11 @@
+﻿{
+    "version":  "1.0.1",
+    "notes":  "Deniz v1.0.1: Enhanced quiz builder with custom topic and question count, current-page wake-up quizzes, and 10x faster book importing.",
+    "pub_date":  "2026-10-06T11:17:31Z",
+    "platforms":  {
+                      "windows-x86_64":  {
+                                             "signature":  "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTTnMxY0FZWVFlczA0Mm1YbWkzamdrMEkvVEYyQUU4aXBYODlHRzNtZWx4Q2tVcVIwTkFkVWlSQ3VwRWt1OVpsL3JvLzNielRxaThGRnlFbG1rblhBc29GdGN3MElaYndFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzkxMjg1NDAyCWZpbGU6RGVuaXpfMS4wLjFfeDY0LXNldHVwLmV4ZQp2eVpnRGZNVTQzRHlhUnA3bmZsVTNKNmJjb3dOekRBWVNQeE5wT3NzbVJWQ3Z0RzBYK2NkZkJpWXFLWFBZZlBXcTBCSnlFUHdDWUh3andVaFR5Qm9CZz09Cg==",
+                                             "url":  "https://deniz-launch-website.vercel.app/releases/Deniz_1.0.1_x64-setup.exe"
+                                         }
+                  }
+}

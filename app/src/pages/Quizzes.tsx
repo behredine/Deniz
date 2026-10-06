@@ -6,16 +6,18 @@ import { useApp } from '../stores/useApp'
 import { useLibrary } from '../stores/useLibrary'
 import { useAI } from '../stores/useAI'
 import { queryAll, genId, timestamp } from '../lib/db'
-import { retrieveQuizContext } from '../lib/retrieval'
+import { retrieveQuizTopicContext } from '../lib/retrieval'
 import { generateQuiz } from '../lib/ai'
 import { recordQuizAnswer, persistQuiz } from '../lib/learning'
-import type { Quiz, QuizQuestion, QuizAttempt, DocumentSection } from '../types'
+import type { Quiz, QuizQuestion, QuizAttempt } from '../types'
 import { Button } from '../components/ui/button'
 import { Card, CardBody, CardHeader, CardTitle } from '../components/ui/card'
 import { Badge, ScoreBar } from '../components/ui/badge'
 import { PageHeader } from '../components/layout/AppShell'
 import { CheckCircle2, XCircle, Loader2, Sparkles, Target } from 'lucide-react'
+import { toast } from '../stores/useToast'
 import { clsx } from 'clsx'
+import { trackQuizCompleted } from '../lib/telemetry'
 
 export function QuizzesPage({ documentId }: { documentId?: string }) {
   const setRoute = useApp((s) => s.setRoute)
@@ -28,12 +30,19 @@ export function QuizzesPage({ documentId }: { documentId?: string }) {
   const [pastQuizzes, setPastQuizzes] = useState<(Quiz & { q: number; quiz_attempt: number | null })[]>([])
   const [loadingPastQuizId, setLoadingPastQuizId] = useState<string | null>(null)
   const [lastAttempt, setLastAttempt] = useState<QuizAttempt | null>(null)
-  const [sections, setSections] = useState<DocumentSection[]>([])
-  const [selectedSectionId, setSelectedSectionId] = useState<string>('auto')
+  const [topicInput, setTopicInput] = useState('')
+  const [questionCount, setQuestionCount] = useState<number>(5)
+  const [difficulty, setDifficulty] = useState<string>('auto')
 
   const scopeId = documentId ?? documents[0]?.id
+  const [selectedDocId, setSelectedDocId] = useState<string>(scopeId ?? '')
 
   useEffect(() => {
+    if (scopeId) setSelectedDocId(scopeId)
+  }, [scopeId])
+
+  useEffect(() => {
+    const activeDoc = selectedDocId || scopeId
     void (async () => {
       const quizes = await queryAll<Quiz & { q: number; quiz_attempt: number | null }>(
         `SELECT q.*,
@@ -41,28 +50,11 @@ export function QuizzesPage({ documentId }: { documentId?: string }) {
                 (SELECT score FROM quiz_attempts qa WHERE qa.quiz_id = q.id ORDER BY qa.completed_at DESC LIMIT 1) AS quiz_attempt
          FROM quizzes q
          WHERE (?1 IS NULL OR q.document_id = ?1) ORDER BY q.created_at DESC LIMIT 20`,
-        [scopeId ?? null],
+        [activeDoc ?? null],
       )
       setPastQuizzes(quizes)
     })()
-  }, [scopeId, submitted])
-
-  useEffect(() => {
-    if (!scopeId) {
-      setSections([])
-      return
-    }
-    void (async () => {
-      const secs = await queryAll<DocumentSection>(
-        'SELECT * FROM document_sections WHERE document_id = ?1 ORDER BY order_index ASC',
-        [scopeId],
-      )
-      const frontMatterRegex =
-        /^(cover|title\b|copyright|dedication|table of contents|contents|brief contents|preface|foreword|acknowledg|about the author|author bio|praise|colophon|half title|front matter)/i
-      const educational = secs.filter((s) => !frontMatterRegex.test(s.title.trim()))
-      setSections(educational)
-    })()
-  }, [scopeId])
+  }, [selectedDocId, scopeId, submitted])
 
   const handleTakeAgain = async (pq: Quiz & { q: number; quiz_attempt: number | null }) => {
     setLoadingPastQuizId(pq.id)
@@ -86,7 +78,7 @@ export function QuizzesPage({ documentId }: { documentId?: string }) {
       }))
 
       if (questions.length === 0) {
-        alert('This quiz has no recorded questions.')
+        toast.warning('This quiz does not have any saved questions.')
         return
       }
 
@@ -105,35 +97,44 @@ export function QuizzesPage({ documentId }: { documentId?: string }) {
       setLastAttempt(null)
     } catch (err) {
       console.error('Failed to load past quiz:', err)
-      alert('Could not load this quiz. Please try again.')
+      toast.danger('We couldn\'t load this quiz. Please try again.')
     } finally {
       setLoadingPastQuizId(null)
     }
   }
 
   const startQuiz = useCallback(
-    async (sectionId?: string) => {
-      if (!scopeId || !ai.activeProvider) return
+    async (overrideTopic?: string) => {
+      const activeDoc = selectedDocId || scopeId
+      if (!activeDoc || !ai.activeProvider) return
       setGenerating(true)
       try {
-        const targetSectionId = sectionId && sectionId !== 'auto' ? sectionId : undefined
-        const ctx = await retrieveQuizContext({
-          documentId: scopeId,
-          sectionId: targetSectionId,
-          maxChunks: 6,
+        const topic = overrideTopic !== undefined ? overrideTopic : topicInput
+        const ctx = await retrieveQuizTopicContext({
+          documentId: activeDoc,
+          topic: topic.trim() || undefined,
+          maxChunks: 8,
         })
         const data = await generateQuiz(
-          { document_id: scopeId, section_title: ctx.sectionTitle, chunks: ctx.chunks },
+          {
+            document_id: activeDoc,
+            section_title: ctx.sectionTitle,
+            chunks: ctx.chunks,
+            topic: topic.trim() || ctx.sectionTitle,
+            questionCount,
+            difficulty,
+          },
           { provider: ai.activeProvider, providerKind: ai.activeProvider.kind, strategy: 'balanced' },
         )
         if (!data) throw new Error('No quiz returned')
+        const displayTitle = data.title || (topic.trim() ? `${topic.trim()} Quiz` : `${ctx.sectionTitle} Quiz`)
         const q: Quiz = {
           id: genId(),
-          document_id: scopeId,
-          section_id: targetSectionId,
-          title: data.title || (ctx.sectionTitle ? `${ctx.sectionTitle} Quiz` : 'Chapter 1 Quiz'),
-          kind: 'chapter',
-          difficulty: data.difficulty ?? 'auto',
+          document_id: activeDoc,
+          section_id: undefined,
+          title: displayTitle,
+          kind: 'custom',
+          difficulty: data.difficulty ?? difficulty,
           created_at: timestamp(),
           questions: data.questions.map((item, i) => ({
             id: genId(),
@@ -153,12 +154,12 @@ export function QuizzesPage({ documentId }: { documentId?: string }) {
         setLastAttempt(null)
       } catch (e) {
         console.error(e)
-        alert(`Could not generate quiz: ${e instanceof Error ? e.message : 'AI error'}`)
+        toast.danger('We couldn\'t generate quiz questions right now. Please check your AI connection and try again.')
       } finally {
         setGenerating(false)
       }
     },
-    [scopeId, ai.activeProvider],
+    [selectedDocId, scopeId, ai.activeProvider, topicInput, questionCount, difficulty],
   )
 
   const submit = async () => {
@@ -172,6 +173,7 @@ export function QuizzesPage({ documentId }: { documentId?: string }) {
       .map((qf) => ({ q: qf, chosen: answers.get(qf.id)! })))
     setSubmitted(true)
     setLastAttempt({ id: genId(), quiz_id: quiz.id, score, total: quiz.questions.length, correct, completed_at: timestamp() })
+    trackQuizCompleted(correct, quiz.questions.length)
   }
 
   if (!ai.activeProvider) {
@@ -190,34 +192,7 @@ export function QuizzesPage({ documentId }: { documentId?: string }) {
     <div className="flex-1 overflow-y-auto">
       <PageHeader
         title="Quizzes"
-        subtitle={scopeId ? 'Test your understanding' : 'Open a document to take quizzes'}
-        actions={
-          <div className="flex items-center gap-2">
-            {sections.length > 0 && (
-              <select
-                value={selectedSectionId}
-                onChange={(e) => setSelectedSectionId(e.target.value)}
-                disabled={generating}
-                className="h-8 max-w-[210px] truncate rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-700 shadow-2xs focus:border-teal-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 cursor-pointer"
-                title="Select chapter for quiz"
-              >
-                <option value="auto">Chapter 1 (Default)</option>
-                {sections.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.title}
-                  </option>
-                ))}
-              </select>
-            )}
-            <Button
-              onClick={() => startQuiz(selectedSectionId !== 'auto' ? selectedSectionId : undefined)}
-              disabled={generating || !scopeId}
-            >
-              {generating ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
-              {generating ? 'Generating…' : sections.length > 0 ? 'Start quiz' : 'New quiz (Chapter 1)'}
-            </Button>
-          </div>
-        }
+        subtitle={scopeId ? 'Test your understanding with active recall' : 'Open a document to take quizzes'}
       />
 
       <div className="px-6 pb-12">
@@ -245,8 +220,149 @@ export function QuizzesPage({ documentId }: { documentId?: string }) {
         )}
 
         {!quiz && (
-          <div className="mt-8 space-y-3">
-            <h2 className="text-sm font-semibold">Recent quizzes</h2>
+          <div className="mt-4 space-y-8">
+            {/* Custom Quiz Generator Box */}
+            <Card className="border-teal-500/20 bg-gradient-to-b from-teal-500/5 to-transparent shadow-xs">
+              <CardBody className="p-5 sm:p-6 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200/60 pb-3 dark:border-slate-800">
+                  <div className="flex items-center gap-2.5">
+                    <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-teal-500/10 text-teal-600 dark:text-teal-400">
+                      <Sparkles size={16} />
+                    </div>
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900 dark:text-white">Create a Custom Quiz</h3>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Specify the chapter, unit, topic, or page range you want to be quizzed on.
+                      </p>
+                    </div>
+                  </div>
+                  {documents.length > 1 && (
+                    <div className="flex items-center gap-1.5 text-xs">
+                      <span className="text-slate-400 font-medium">Book:</span>
+                      <select
+                        value={selectedDocId}
+                        onChange={(e) => setSelectedDocId(e.target.value)}
+                        className="h-8 max-w-[200px] truncate rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-700 shadow-2xs focus:border-teal-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 cursor-pointer"
+                      >
+                        {documents.map((d) => (
+                          <option key={d.id} value={d.id}>
+                            {d.title}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+
+                {/* Topic / Chapter Input */}
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Chapter, Unit, Topic, or Page Range
+                  </label>
+                  <div className="relative">
+                    <input
+                      type="text"
+                      value={topicInput}
+                      onChange={(e) => setTopicInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !generating) void startQuiz()
+                      }}
+                      placeholder="e.g. Chapter 3, Unit 2 - Kinetics, Photosynthesis, or Pages 15-28"
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs text-slate-800 shadow-2xs placeholder:text-slate-400 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                </div>
+
+                {/* Quick Presets */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] font-medium text-slate-400">Quick options:</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTopicInput('Chapter 1')
+                      void startQuiz('Chapter 1')
+                    }}
+                    className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:border-teal-500/50 hover:text-teal-600 dark:border-slate-800 dark:bg-slate-800/80 dark:text-slate-300 cursor-pointer transition-colors"
+                  >
+                    Chapter 1
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTopicInput('Core Concepts')
+                      void startQuiz('Core Concepts')
+                    }}
+                    className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:border-teal-500/50 hover:text-teal-600 dark:border-slate-800 dark:bg-slate-800/80 dark:text-slate-300 cursor-pointer transition-colors"
+                  >
+                    Core Concepts
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTopicInput('Comprehensive Review')
+                      void startQuiz('Comprehensive Review')
+                    }}
+                    className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:border-teal-500/50 hover:text-teal-600 dark:border-slate-800 dark:bg-slate-800/80 dark:text-slate-300 cursor-pointer transition-colors"
+                  >
+                    Comprehensive Review
+                  </button>
+                </div>
+
+                {/* Settings Grid: # of Questions & Difficulty */}
+                <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
+                  <div className="flex flex-wrap items-center gap-4">
+                    {/* Number of questions */}
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs font-semibold text-slate-600 dark:text-slate-400">Questions:</span>
+                      <div className="flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 dark:border-slate-800 dark:bg-slate-900">
+                        {[3, 5, 10, 15].map((cnt) => (
+                          <button
+                            key={cnt}
+                            type="button"
+                            onClick={() => setQuestionCount(cnt)}
+                            className={clsx(
+                              'rounded-md px-2.5 py-1 text-xs font-medium transition-all cursor-pointer',
+                              questionCount === cnt
+                                ? 'bg-teal-600 text-white shadow-2xs'
+                                : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white',
+                            )}
+                          >
+                            {cnt}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Difficulty */}
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs font-semibold text-slate-600 dark:text-slate-400">Difficulty:</span>
+                      <select
+                        value={difficulty}
+                        onChange={(e) => setDifficulty(e.target.value)}
+                        className="h-7 rounded-md border border-slate-200 bg-white px-2 text-xs text-slate-700 shadow-2xs focus:border-teal-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 cursor-pointer"
+                      >
+                        <option value="auto">Adaptive</option>
+                        <option value="easy">Easy</option>
+                        <option value="medium">Medium</option>
+                        <option value="hard">Hard</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <Button
+                    onClick={() => void startQuiz()}
+                    disabled={generating || (!selectedDocId && !scopeId)}
+                    className="min-w-[150px]"
+                  >
+                    {generating ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
+                    <span>{generating ? `Generating ${questionCount} questions…` : 'Generate Quiz'}</span>
+                  </Button>
+                </div>
+              </CardBody>
+            </Card>
+
+            <div className="space-y-3">
+              <h2 className="text-sm font-semibold">Recent quizzes</h2>
             {pastQuizzes.length === 0 && (
               <Card>
                 <CardBody className="py-8 text-center text-sm text-slate-400">
@@ -289,6 +405,7 @@ export function QuizzesPage({ documentId }: { documentId?: string }) {
                 </CardBody>
               </Card>
             ))}
+            </div>
           </div>
         )}
       </div>

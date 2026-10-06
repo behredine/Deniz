@@ -22,16 +22,30 @@ export async function parsePdf(file: File | ArrayBuffer): Promise<ParsedDocument
   const pages: ParsedPage[] = []
   const meta = await doc.getMetadata().catch(() => null)
 
-  for (let i = 1; i <= doc.numPages; i++) {
-    const page = await doc.getPage(i)
-    const content = await page.getTextContent()
-    const lines = content.items
-      .map((it: unknown) => ('str' in (it as { str?: string }) ? (it as { str: string }).str : ''))
-      .join('\n')
-    pages.push({
-      page_number: i,
-      text: clean(lines),
-    })
+  // Fast concurrent page extraction in parallel batches
+  const BATCH_SIZE = 16
+  for (let start = 1; start <= doc.numPages; start += BATCH_SIZE) {
+    const end = Math.min(doc.numPages, start + BATCH_SIZE - 1)
+    const batchPromises: Promise<ParsedPage>[] = []
+    for (let pNum = start; pNum <= end; pNum++) {
+      batchPromises.push((async (pageNumber) => {
+        try {
+          const page = await doc.getPage(pageNumber)
+          const content = await page.getTextContent()
+          const lines = content.items
+            .map((it: unknown) => ('str' in (it as { str?: string }) ? (it as { str: string }).str : ''))
+            .join('\n')
+          return {
+            page_number: pageNumber,
+            text: clean(lines),
+          }
+        } catch {
+          return { page_number: pageNumber, text: '' }
+        }
+      })(pNum))
+    }
+    const batch = await Promise.all(batchPromises)
+    pages.push(...batch)
   }
 
   const title =
@@ -43,7 +57,8 @@ export async function parsePdf(file: File | ArrayBuffer): Promise<ParsedDocument
     (meta?.info as Record<string, unknown>)?.author ||
     undefined
 
-  const sections = await extractPdfOutline(doc)
+  // Chapter detection is bypassed for instantaneous document importing
+  const sections: ParsedSection[] = []
 
   return {
     title: clean(String(title || 'Untitled')),
@@ -56,43 +71,3 @@ export async function parsePdf(file: File | ArrayBuffer): Promise<ParsedDocument
   }
 }
 
-async function extractPdfOutline(doc: pdfjsLib.PDFDocumentProxy): Promise<ParsedSection[]> {
-  const outline = await doc.getOutline().catch(() => null)
-  if (!outline || outline.length === 0) return []
-  const sections: ParsedSection[] = []
-
-  const walk = async (items: unknown[], level: number, parentTitle?: string): Promise<void> => {
-    for (const raw of items) {
-      if (!raw || typeof raw !== 'object') continue
-      const item = raw as { title?: unknown; dest?: unknown; items?: unknown[] }
-      const title = typeof item.title === 'string' ? clean(item.title) : ''
-      if (!title) continue
-      let startPage: number | undefined
-      try {
-        const destination = typeof item.dest === 'string' ? await doc.getDestination(item.dest) : item.dest
-        if (Array.isArray(destination) && destination[0]) startPage = (await doc.getPageIndex(destination[0])) + 1
-      } catch {
-        // Some outline entries contain named destinations that PDF.js cannot resolve.
-      }
-      sections.push({
-        title,
-        level,
-        depth: level,
-        start_page: startPage,
-        parent_id: parentTitle,
-        order_index: sections.length,
-        start_offset: Math.max(0, (startPage ?? 1) - 1),
-        end_offset: Math.max(0, (startPage ?? 1) - 1),
-        word_count: 0,
-      })
-      if (Array.isArray(item.items) && item.items.length > 0) await walk(item.items, level + 1, title)
-    }
-  }
-
-  await walk(outline as unknown[], 1)
-  for (let i = 0; i < sections.length; i++) {
-    const next = sections[i + 1]
-    sections[i].end_page = next?.start_page ? Math.max(sections[i].start_page ?? 1, next.start_page - 1) : undefined
-  }
-  return sections
-}

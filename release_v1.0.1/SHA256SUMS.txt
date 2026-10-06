@@ -1,0 +1,7 @@
+﻿8371acce32f8101f52feb86ac58d126e54cb8ecbbb098c0a08431ca2a3c6af8d *Deniz-1.0.1-Portable.zip
+e13e3af8d22246fe9c2f818d2d51bbba2dec8299c2f8ed52869a091ca9dd3cbe *Deniz-1.0.1-Setup.zip
+67538d5d897bb7a29a087a5d2c1f6b26c21ffe1b74f852135b334b55bb8b01b2 *Deniz_1.0.1_x64-portable.exe
+b7e7b2ed83bc88e43af3590fa0aa383bedcecc8504ba9ab973408f2f8e8cea76 *Deniz_1.0.1_x64-setup.exe
+647385e5be14d1997ad8d90d92a9b136b01d36c65491ec79a7f70ee5f2d973b0 *Deniz_1.0.1_x64-setup.exe.sig
+681379cc4c689dd414ddbf6464c48b518b60357a95e583601a32bea2b31e0b2a *Deniz_1.0.1_x64_en-US.msi
+127ab13ce8265c841e65dea20a20dca4f9cb89f6ad4b44cafb14f38eb07285c7 *latest.json
