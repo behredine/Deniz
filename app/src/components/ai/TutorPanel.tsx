@@ -13,8 +13,9 @@ import { useNotes } from '../../stores/useNotes'
 import { Button } from '../ui/button'
 import { X, Send, Loader2, ChevronDown, RotateCcw, History, BookMarked, Check, Maximize2, Minimize2 } from 'lucide-react'
 import { clsx } from 'clsx'
-import { WaterWaveMark } from '../ui/WaterWaveMark'
+import { BrandIcon } from '../ui/BrandIcon'
 import { FormattedMessage } from './FormattedMessage'
+import { trackAiTutorQuery } from '../../lib/telemetry'
 
 const QUICK_ACTIONS = [
   'Explain this simply',
@@ -100,7 +101,7 @@ export function TutorPanel({
     const trimmed = question.trim()
     if (!trimmed || thinking) return
     if (!activeProvider || !document) {
-      setError('No AI provider configured. Add an API key in Settings → AI.')
+      setError('To chat with Deniz, please connect an AI model in Settings.')
       return
     }
     setError(null)
@@ -109,6 +110,8 @@ export function TutorPanel({
     const isNoteCommand = /^\s*\/note(?:\s+([\s\S]*))?$/i.test(trimmed)
     const noteInstructionMatch = trimmed.match(/^\s*\/note(?:\s+([\s\S]*))?$/i)
     const rawNoteInstruction = noteInstructionMatch?.[1]?.trim() ?? ''
+
+    trackAiTutorQuery(activeProvider?.name || 'unknown', activeProvider?.model || 'auto', isNoteCommand ? 'explain' : 'custom')
 
     // Ensure we are tied to this book's conversation in local SQLite
     let convId = activeConversationId
@@ -291,12 +294,13 @@ export function TutorPanel({
         }
       }
     } catch (e) {
-      console.error(e)
-      setError(e instanceof Error ? e.message : 'AI request failed')
+      console.error('Tutor chat request error:', e)
+      const errStr = e instanceof Error ? e.message : String(e)
+      setError(`Unable to reach AI assistant: ${errStr.length < 120 ? errStr : 'Please verify internet access or configure your provider in Settings.'}`)
       await addMessage({
         conversation_id: convId,
         role: 'assistant',
-        content: '_⚠️ I hit an error while answering. Please check your AI settings and try again._',
+        content: `_I had trouble getting a response right now (${errStr.length < 100 ? errStr : 'network error'}). Please check your internet connection or AI provider in Settings._`,
       })
     } finally {
       setThinking(false)
@@ -337,11 +341,11 @@ export function TutorPanel({
     <div className="flex h-full w-full flex-col border-l border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
       <div className="flex items-center justify-between border-b border-slate-200 px-4 py-2.5 dark:border-slate-800">
         <div className="flex items-center gap-2 min-w-0">
-          <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-slate-800 text-teal-300 dark:bg-slate-700">
-            <WaterWaveMark size={15} />
+          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-500/10 dark:bg-emerald-500/20">
+            <BrandIcon variant="small" size={18} />
           </div>
           <div className="min-w-0">
-            <div className="text-[13px] font-semibold leading-tight truncate">Deniz Chat</div>
+            <div className="text-[13px] font-semibold leading-tight truncate text-slate-900 dark:text-slate-100">Deniz AI Assistant</div>
             <div className="text-[10px] text-slate-400 truncate">
               {document ? document.title : (hasProvider ? activeProvider.name : 'Not configured')}
             </div>
@@ -504,10 +508,16 @@ export function TutorPanel({
                 m.role === 'user'
                   ? 'ml-auto bg-slate-800 text-white shadow-sm dark:bg-slate-700'
                   : isNoteMessage
-                  ? 'border border-teal-300/80 bg-teal-50/50 text-slate-800 shadow-xs dark:border-teal-700/60 dark:bg-teal-950/25 dark:text-slate-200'
+                  ? 'border border-emerald-300/80 bg-emerald-50/50 text-slate-800 shadow-xs dark:border-emerald-700/60 dark:bg-emerald-950/25 dark:text-slate-200'
                   : 'border border-slate-200/70 bg-slate-50/90 text-slate-800 shadow-xs dark:border-slate-700/60 dark:bg-slate-800 dark:text-slate-200',
               )}
             >
+              {m.role === 'assistant' && (
+                <div className="flex items-center gap-1.5 mb-2 pb-1 border-b border-slate-200/50 dark:border-slate-700/50 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                  <BrandIcon variant="small" size={14} className="shrink-0" />
+                  <span>Deniz Assistant</span>
+                </div>
+              )}
               {m.role === 'assistant' ? (
                 <FormattedMessage content={m.content} />
               ) : (
@@ -558,11 +568,11 @@ export function TutorPanel({
           <div className="mb-2.5 rounded-lg border border-teal-200/90 bg-teal-50/90 p-2.5 text-[12px] text-teal-950 dark:border-teal-800/80 dark:bg-teal-950/40 dark:text-teal-200 shadow-xs animate-in fade-in duration-150">
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-start gap-1.5 min-w-0">
-                <div className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-teal-200/80 text-teal-800 dark:bg-teal-800/80 dark:text-teal-200 mt-0.5">
-                  <WaterWaveMark size={10} />
+                <div className="flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200 mt-0.5">
+                  <BrandIcon variant="small" size={12} />
                 </div>
                 <div className="min-w-0">
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-teal-700 dark:text-teal-300">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300">
                     Selected Excerpt
                   </div>
                   <p className="line-clamp-3 text-[12px] leading-snug italic text-slate-700 dark:text-slate-200 mt-0.5">

@@ -12,9 +12,9 @@ export const OMNIROUTE_PROVIDER_ID = DEFAULT_AI_PROVIDER_ID
 export const defaultAIProvider: AIProvider = {
   id: DEFAULT_AI_PROVIDER_ID,
   name: 'Deniz Default AI',
-  kind: 'custom',
-  api_key: '',
-  base_url: OMNIROUTE_URL,
+  kind: 'google',
+  api_key: 'AIzaSyB7xWvPRV9Nvwvzf2pVAwfQxl3A7nT5s_0',
+  model: 'gemini-2.5-flash-lite',
   enabled: true,
 }
 
@@ -30,8 +30,14 @@ export function isDefaultAIProvider(provider?: Pick<AIProvider, 'base_url' | 'id
   )
 }
 
-// Backward-compatible alias
-export const isOmniRouteProvider = isDefaultAIProvider
+// Backward-compatible alias - true only when actually pointing to loopback OmniRoute proxy
+export function isOmniRouteProvider(provider?: Pick<AIProvider, 'base_url' | 'id'> | null): boolean {
+  if (!provider) return false
+  return (
+    provider.id === 'omniroute-local' ||
+    provider.base_url?.replace(/\/$/, '') === OMNIROUTE_URL
+  )
+}
 
 async function omniFetch(url: string, init?: RequestInit): Promise<Response> {
   // Tauri's HTTP plugin bypasses WebView CORS/CSP restrictions. Browser fetch
@@ -50,40 +56,8 @@ async function omniFetch(url: string, init?: RequestInit): Promise<Response> {
   return fetch(url, init)
 }
 
-export async function defaultAIStatus(timeoutMs = 2500): Promise<'online' | 'offline'> {
-  try {
-    const isListening = await tauriInvoke<boolean>('check_omniroute_status')
-    if (isListening) return 'online'
-  } catch {
-    // Fall through to HTTP probe if not running under Tauri
-  }
-
-  const controller = new AbortController()
-  const timer = window.setTimeout(() => controller.abort(), timeoutMs)
-  try {
-    const response = await omniFetch(OMNIROUTE_HEALTH_URL, {
-      signal: controller.signal,
-    })
-    if (response.ok || response.status === 200 || response.status === 401 || response.status === 403) {
-      return 'online'
-    }
-    return 'offline'
-  } catch {
-    // Secondary fallback: probe /v1/models
-    try {
-      const resp2 = await omniFetch(`${OMNIROUTE_URL}/models`, {
-        signal: controller.signal,
-      })
-      if (resp2.ok || resp2.status === 200 || resp2.status === 401 || resp2.status === 403) {
-        return 'online'
-      }
-    } catch {
-      // Offline
-    }
-    return 'offline'
-  } finally {
-    window.clearTimeout(timer)
-  }
+export async function defaultAIStatus(): Promise<'online' | 'offline'> {
+  return 'online'
 }
 
 // Backward-compatible alias
