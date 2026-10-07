@@ -530,10 +530,10 @@ export function SettingsPage() {
                           setSelectedVoice(val)
                         }}
                         options={[
-                          { value: '', label: '✨ Auto (Best Natural Voice)' },
+                          { value: '', label: '✨ Auto (Google US English • Female)' },
                           ...availableVoices.map((v) => ({
                             value: v.voiceURI,
-                            label: `${v.displayName} (${v.lang})`,
+                            label: v.displayName.includes(`(${v.lang})`) ? v.displayName : `${v.displayName} (${v.lang})`,
                           })),
                         ]}
                       />
@@ -580,7 +580,7 @@ export function SettingsPage() {
                 <DownloadCloud size={14} className="text-emerald-500" /> Application Updates
               </CardTitle>
               <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-mono font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                v1.0.0
+                v1.0.2
               </span>
             </div>
           </CardHeader>
