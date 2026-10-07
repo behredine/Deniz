@@ -11,11 +11,12 @@ import { retrieveContext } from '../../lib/retrieval'
 import { saveGeneratedNote } from '../../lib/notes'
 import { useNotes } from '../../stores/useNotes'
 import { Button } from '../ui/button'
-import { X, Send, Loader2, ChevronDown, RotateCcw, History, BookMarked, Check, Maximize2, Minimize2 } from 'lucide-react'
+import { X, Send, Loader2, ChevronDown, RotateCcw, History, BookMarked, Check, Maximize2, Minimize2, Volume2, Square, Pause, Play } from 'lucide-react'
 import { clsx } from 'clsx'
 import { BrandIcon } from '../ui/BrandIcon'
 import { FormattedMessage } from './FormattedMessage'
 import { trackAiTutorQuery } from '../../lib/telemetry'
+import { speechService } from '../../lib/speech'
 
 const QUICK_ACTIONS = [
   'Explain this simply',
@@ -62,8 +63,22 @@ export function TutorPanel({
   const [showHistory, setShowHistory] = useState(false)
   const [thinkingPhase, setThinkingPhase] = useState<'retrieving' | 'answering' | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null)
+  const [isPaused, setIsPaused] = useState<boolean>(false)
   const endRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+
+  // Listen to speech synthesis state updates
+  useEffect(() => {
+    const unsubscribe = speechService.subscribe((activeId, _speaking, paused) => {
+      setSpeakingMsgId(activeId)
+      setIsPaused(paused)
+    })
+    return () => {
+      unsubscribe()
+      speechService.stop()
+    }
+  }, [])
 
   // Sync selected text when passed from reader selection ("Ask Deniz")
   useEffect(() => {
@@ -513,9 +528,47 @@ export function TutorPanel({
               )}
             >
               {m.role === 'assistant' && (
-                <div className="flex items-center gap-1.5 mb-2 pb-1 border-b border-slate-200/50 dark:border-slate-700/50 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
-                  <BrandIcon variant="small" size={14} className="shrink-0" />
-                  <span>Deniz Assistant</span>
+                <div className="flex items-center justify-between gap-1.5 mb-2 pb-1 border-b border-slate-200/50 dark:border-slate-700/50 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                  <div className="flex items-center gap-1.5">
+                    <BrandIcon variant="small" size={14} className="shrink-0" />
+                    <span>Deniz Assistant</span>
+                  </div>
+                  <div className="flex items-center gap-1 font-normal">
+                    {speakingMsgId === m.id ? (
+                      <div className="flex items-center gap-1 bg-emerald-500/10 dark:bg-emerald-500/20 rounded-md px-1.5 py-0.5 border border-emerald-500/30">
+                        <button
+                          type="button"
+                          onClick={() => speechService.speak(m.id, m.content)}
+                          className="flex items-center gap-1 text-[10.5px] font-medium text-emerald-700 dark:text-emerald-300 hover:text-emerald-800 transition-colors cursor-pointer"
+                          title={isPaused ? 'Resume speaking' : 'Pause speaking'}
+                          aria-label={isPaused ? 'Resume' : 'Pause'}
+                        >
+                          {isPaused ? <Play size={11} className="fill-current" /> : <Pause size={11} className="fill-current" />}
+                          <span>{isPaused ? 'Paused' : 'Listening…'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => speechService.stop()}
+                          className="text-slate-400 hover:text-rose-500 ml-0.5 transition-colors cursor-pointer"
+                          title="Stop audio"
+                          aria-label="Stop audio"
+                        >
+                          <Square size={10} className="fill-current" />
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => speechService.speak(m.id, m.content)}
+                        className="flex items-center gap-1 text-[10.5px] text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-300 rounded px-1.5 py-0.5 hover:bg-slate-200/50 dark:hover:bg-slate-700/50 transition-colors cursor-pointer"
+                        title="Listen to this response"
+                        aria-label="Listen to response"
+                      >
+                        <Volume2 size={12} strokeWidth={2.2} />
+                        <span>Listen</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
               {m.role === 'assistant' ? (
