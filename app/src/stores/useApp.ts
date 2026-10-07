@@ -12,6 +12,7 @@ export type Route =
   | { name: 'notebooks'; documentId?: string }
   | { name: 'audio' }
   | { name: 'settings' }
+  | { name: 'onboarding' }
 
 export type Platform = 'tauri' | 'browser'
 
@@ -24,6 +25,7 @@ const ROUTE_LABELS: Record<Route['name'], string> = {
   notebooks: 'Notebooks',
   audio: 'Audio',
   settings: 'Settings',
+  onboarding: 'Welcome',
 }
 
 // Upper bound on the back stack so long reading sessions cannot grow it
@@ -69,6 +71,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   audio_shuffle: false,
   audio_repeat: 'all',
   keymap: {},
+  telemetry_enabled: true,
 }
 
 interface AppState {

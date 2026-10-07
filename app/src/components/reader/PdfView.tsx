@@ -13,18 +13,9 @@ import {
 } from 'lucide-react'
 import { useReader } from '../../stores/useReader'
 import { setWindowFullscreen } from '../../lib/platform'
+import { collectSelectionText, isInsideDocumentText } from './selection'
 
-let workerPromise: Promise<void> | null = null
-
-function ensureWorker(): Promise<void> {
-  if (!workerPromise) {
-    workerPromise = (async () => {
-      const pdfjsWorker = await import('pdfjs-dist/build/pdf.worker.min.mjs?url')
-      pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorker.default
-    })()
-  }
-  return workerPromise
-}
+import { ensurePdfWorker } from '../../lib/pdfWorker'
 
 const SCALE_MIN = 0.5
 const SCALE_MAX = 3
@@ -65,21 +56,20 @@ export function PdfView({
   const [ready, setReady] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [scale, setScale] = useState(1)
-  const [visualScale, setVisualScale] = useState<number | null>(null)
   const [mode, setMode] = useState<'fit-width' | 'fit-page' | 'custom'>('fit-width')
   const [total, setTotal] = useState(totalPages ?? 0)
   const [scrollW, setScrollW] = useState(1024)
   const [scrollH, setScrollH] = useState(768)
   const [dims, setDims] = useState<Array<{ w: number; h: number } | null>>([])
   const [range, setRange] = useState<[number, number]>([0, 0])
-  const [nearest, setNearest] = useState(1)
+  const [nearest, setNearest] = useState(pageNumber)
   const [fullscreen, setFullscreen] = useState(false)
   const [retryNonce, setRetryNonce] = useState(0)
   const [rotation, setRotation] = useState(0)
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [searchStatus, setSearchStatus] = useState('')
-  const [pageInput, setPageInput] = useState('1')
+  const [pageInput, setPageInput] = useState(String(pageNumber))
   const [toolbarHost, setToolbarHost] = useState<HTMLElement | null>(null)
   const pageInputFocusedRef = useRef(false)
 
@@ -90,21 +80,16 @@ export function PdfView({
   const baseRef = useRef<{ w: number; h: number } | null>(null)
   const readyRef = useRef(false)
   const rangeRef = useRef<[number, number]>([0, 0])
-  const nearestRef = useRef(1)
-  const actionAnchorRef = useRef<{ page: number; ratio: number } | null>(null)
-  const captureAnchorRef = useRef<() => { page: number; ratio: number } | null>(() => null)
+  const nearestRef = useRef(pageNumber)
+  const actionAnchorRef = useRef<{ page: number; ratioY: number; focusY: number } | null>(null)
+  const captureAnchorRef = useRef<(focusY?: number) => { page: number; ratioY: number; focusY: number } | null>(() => null)
+  const isAdjustingScrollRef = useRef(false)
   const navTimer = useRef<number | null>(null)
-  const lastEmittedPage = useRef(0)
-  const firstFrame = useRef(true)
+  const lastEmittedPage = useRef(pageNumber)
   const restoredRef = useRef(false)
   const glideRef = useRef<{ raf: number } | null>(null)
-  const zoomByRef = useRef<(factor: number) => void>(() => {})
   const pinchPointersRef = useRef(new Map<number, { x: number; y: number }>())
-  const pinchStartRef = useRef<{ distance: number; scale: number } | null>(null)
-  const zoomGestureAnchorRef = useRef<{ page: number; ratio: number } | null>(null)
-  const zoomGestureOriginRef = useRef<number | null>(null)
-  const zoomGestureTimerRef = useRef<number | null>(null)
-  const gestureScaleRef = useRef<number | null>(null)
+  const pinchStartRef = useRef<{ distance: number; scale: number; focusY: number } | null>(null)
   const scaleRef = useRef(scale)
   const modeRef = useRef(mode)
   const commonWRef = useRef(0)
@@ -117,7 +102,6 @@ export function PdfView({
     setError(null)
     setReady(false)
     setScale(1)
-    setVisualScale(null)
     setMode('fit-width')
     setRotation(0)
     setSearchQuery('')
@@ -127,20 +111,17 @@ export function PdfView({
     setDims([])
     setTotal(totalPages ?? 0)
     rangeRef.current = [0, 0]
-    nearestRef.current = 1
-    setNearest(1)
+    nearestRef.current = pageNumber
+    setNearest(pageNumber)
+    setPageInput(String(pageNumber))
     readyRef.current = false
-    firstFrame.current = true
     restoredRef.current = false
+    isAdjustingScrollRef.current = false
     actionAnchorRef.current = null
-    zoomGestureAnchorRef.current = null
-    zoomGestureOriginRef.current = null
-    gestureScaleRef.current = null
-    if (zoomGestureTimerRef.current) window.clearTimeout(zoomGestureTimerRef.current)
     cancelGlide()
     void (async () => {
       try {
-        await ensureWorker()
+        ensurePdfWorker()
         const res = await fetch(file)
         if (!res.ok) throw new Error(`Cannot load file (HTTP ${res.status})`)
         const data = await res.arrayBuffer()
@@ -242,76 +223,102 @@ export function PdfView({
     [layout],
   )
 
-  // Capture the spot currently under the reader's center so a view change can
-  // return the reader to the same place. DOM-based so it never goes stale.
-  captureAnchorRef.current = () => {
+  // Capture the spot currently under the reader's center (or focal point)
+  // so a view change can return the reader to the exact same place.
+  captureAnchorRef.current = (focalPointY?: number) => {
     const el = scrollRef.current
     if (!el || layout.offsets.length === 0) return null
-    const p = Math.max(1, Math.min(layout.offsets.length, nearestRef.current))
-    const slot = el.querySelector(`[data-page="${p}"]`)
-    if (!slot) return null
-    const pageEl = slot as HTMLElement
-    const pageHeight = Math.max(1, pageEl.offsetHeight)
+    const focusY = focalPointY ?? el.clientHeight / 2
+    const docY = el.scrollTop + focusY
+
+    // Find which page is under docY
+    let pageIndex = 0
+    for (let i = 0; i < layout.offsets.length; i++) {
+      const top = layout.offsets[i]
+      const bottom = top + layout.heights[i] + PAGE_GAP
+      if (docY >= top && docY <= bottom) {
+        pageIndex = i
+        break
+      }
+      if (docY < top) {
+        pageIndex = Math.max(0, i - 1)
+        break
+      }
+      if (i === layout.offsets.length - 1) {
+        pageIndex = i
+      }
+    }
+    const pageTop = layout.offsets[pageIndex]
+    const pageH = Math.max(1, layout.heights[pageIndex])
+    const ratioY = Math.max(0, Math.min(1, (docY - pageTop) / pageH))
     return {
-      page: p,
-      ratio: (el.scrollTop - pageEl.offsetTop) / pageHeight,
+      page: pageIndex + 1,
+      ratioY,
+      focusY,
     }
   }
 
-  // After a zoom / fit / resize, keep the reader anchored on the same spot.
+  // After a zoom / fit / resize, keep the reader anchored on the exact focal spot.
   useLayoutEffect(() => {
     const el = scrollRef.current
     if (!el || !readyRef.current) return
     const anchor = actionAnchorRef.current
     actionAnchorRef.current = null
     if (anchor && anchor.page >= 1 && anchor.page <= layout.offsets.length) {
-      el.scrollTop = Math.max(0, layout.offsets[anchor.page - 1] + layout.heights[anchor.page - 1] * anchor.ratio)
+      isAdjustingScrollRef.current = true
+      const pageIdx = anchor.page - 1
+      const targetDocY = layout.offsets[pageIdx] + layout.heights[pageIdx] * anchor.ratioY
+      const nextScrollTop = Math.max(0, targetDocY - anchor.focusY)
+      el.scrollTop = nextScrollTop
+      nearestRef.current = anchor.page
+      setNearest(anchor.page)
+      lastEmittedPage.current = anchor.page
+      requestAnimationFrame(() => {
+        isAdjustingScrollRef.current = false
+      })
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scale, mode, scrollW, scrollH, rotation, ready, layout.totalH])
 
-  // Programmatic navigation. The first real trigger is the mount-time page
-// restore and must snap instantly (never animate through the whole book);
-// later changes (keyboard/outline jumps) glide smoothly.
+  // Mount-time page restore: snap instantly to target page before browser paints
+  useLayoutEffect(() => {
+    const el = scrollRef.current
+    if (!el || !ready || restoredRef.current) return
+    if (layout.offsets.length === 0) return
+    const target = Math.max(1, Math.min(layout.offsets.length, pageNumber))
+    const top = Math.max(0, layout.offsets[target - 1] - 12)
+    el.scrollTop = top
+    restoredRef.current = true
+    nearestRef.current = target
+    setNearest(target)
+    lastEmittedPage.current = target
+  }, [ready, pageNumber, layout])
+
+  // Programmatic navigation (keyboard/outline jumps) glides smoothly once restored.
   useEffect(() => {
     const el = scrollRef.current
-    if (!el || !ready) return
-    if (firstFrame.current) {
-      firstFrame.current = false
-      return
-    }
+    if (!el || !ready || !restoredRef.current) return
     if (nearestRef.current === pageNumber) return
     if (pageNumber >= 1 && pageNumber <= layout.offsets.length) {
-      // Ignore feedback from our own scroll→navigate sync: the store's page
-      // may echo the page already under the reader's center (e.g. after
-      // dimension preloads reshuffle offsets). Gliding then would fight the
-      // reader and loop back into scroll→navigate.
       if (pageAt(el.scrollTop) === pageNumber) return
       const top = Math.max(0, layout.offsets[pageNumber - 1] - 12)
-      if (!restoredRef.current) {
-        restoredRef.current = true
-        el.scrollTop = top
-      } else {
-        glideTo(top)
-      }
+      glideTo(top)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pageNumber, ready])
 
   // Scroll handler: visible range + active page indicator.
-  // Report the current page to the parent once scrolling settles. Re-evaluated
-  // at fire time so a transient scroll spike (e.g. a jump being clamped while
-  // an earlier onScroll fired) can never feed a stale page back into setPage.
   const emitNavRef = useRef<() => void>(() => {})
   emitNavRef.current = () => {
     const el = scrollRef.current
-    if (!el || layout.offsets.length === 0) return
+    if (!el || layout.offsets.length === 0 || isAdjustingScrollRef.current || !restoredRef.current) return
     const p = Math.max(1, Math.min(layout.offsets.length, pageAt(el.scrollTop)))
     if (p === lastEmittedPage.current) return
     lastEmittedPage.current = p
     onNavigateRef.current?.(p)
   }
   const scheduleNav = () => {
+    if (isAdjustingScrollRef.current || !restoredRef.current) return
     if (navTimer.current) window.clearTimeout(navTimer.current)
     navTimer.current = window.setTimeout(() => emitNavRef.current(), 140)
   }
@@ -319,6 +326,7 @@ export function PdfView({
   const onScroll = useCallback(() => {
     const el = scrollRef.current
     if (!el || layout.offsets.length === 0) return
+    if (!restoredRef.current || isAdjustingScrollRef.current) return
     const st = el.scrollTop
     const vh = el.clientHeight
     let start = 0
@@ -403,6 +411,7 @@ export function PdfView({
 
   // Leave ordinary wheel/touchpad scrolling to the browser compositor. Only
   // intercept the platform pinch gesture, which browsers expose as Ctrl+wheel.
+  // Intercept Ctrl+wheel (pinch/trackpad zoom or Ctrl+mousewheel) and zoom around cursor.
   const onWheel = useCallback(
     (event: WheelEvent) => {
       const el = scrollRef.current
@@ -412,7 +421,17 @@ export function PdfView({
         event.stopPropagation()
         const wheelEvent = event as WheelEvent & { wheelDeltaY?: number; wheelDeltaX?: number }
         const delta = event.deltaY || -(wheelEvent.wheelDeltaY ?? 0) || event.deltaX || -(wheelEvent.wheelDeltaX ?? 0)
-        if (delta) zoomByRef.current(Math.pow(1.5, -delta / 40))
+        if (delta) {
+          const rect = el.getBoundingClientRect()
+          const mouseY = event.clientY - rect.top
+          actionAnchorRef.current = captureAnchorRef.current?.(mouseY) ?? actionAnchorRef.current
+          const factor = Math.pow(1.15, -delta / 50)
+          setScale((cur) => {
+            const prev = modeRef.current === 'custom' ? cur : commonWRef.current / (baseRef.current?.w || 1)
+            return clampScale(Math.round(prev * factor * 100) / 100)
+          })
+          setMode('custom')
+        }
       }
     },
     [],
@@ -455,58 +474,7 @@ export function PdfView({
     [mode, commonW],
   )
 
-  const currentDocumentScale = mode === 'custom' ? scale : commonW / (baseRef.current?.w || 1)
-  const commitGestureZoom = useCallback(() => {
-    const next = gestureScaleRef.current
-    if (next === null) return
-    const el = scrollRef.current
-    const origin = zoomGestureOriginRef.current
-    const factor = visualScale !== null && currentDocumentScale > 0 ? visualScale / currentDocumentScale : 1
-    if (el && origin !== null && factor > 0 && layout.offsets.length > 0) {
-      // Convert the current viewport top through the temporary transform. The
-      // resulting page point is the exact frame the user saw at release.
-      const visualTop = origin + (el.scrollTop - origin) / factor
-      let page = layout.offsets.length - 1
-      for (let i = 0; i < layout.offsets.length; i++) {
-        if (visualTop < layout.offsets[i] + layout.heights[i]) {
-          page = i
-          break
-        }
-      }
-      const ratio = (visualTop - layout.offsets[page]) / Math.max(1, layout.heights[page])
-      actionAnchorRef.current = { page: page + 1, ratio }
-    } else {
-      actionAnchorRef.current = zoomGestureAnchorRef.current
-    }
-    gestureScaleRef.current = null
-    zoomGestureAnchorRef.current = null
-    zoomGestureOriginRef.current = null
-    zoomGestureTimerRef.current = null
-    setVisualScale(null)
-    setScale(next)
-    setMode('custom')
-  }, [currentDocumentScale, layout, visualScale])
-
-  const applyGestureZoom = useCallback(
-    (nextScale: number) => {
-      if (gestureScaleRef.current === null) {
-        gestureScaleRef.current = currentDocumentScale
-        zoomGestureAnchorRef.current = captureAnchorRef.current?.() ?? null
-        const el = scrollRef.current
-        zoomGestureOriginRef.current = el ? el.scrollTop + el.clientHeight / 2 : null
-      }
-      gestureScaleRef.current = clampScale(nextScale)
-      setVisualScale(gestureScaleRef.current)
-      if (zoomGestureTimerRef.current) window.clearTimeout(zoomGestureTimerRef.current)
-      zoomGestureTimerRef.current = window.setTimeout(commitGestureZoom, 180)
-    },
-    [currentDocumentScale, commitGestureZoom],
-  )
-
-  zoomByRef.current = (factor) => applyGestureZoom((gestureScaleRef.current ?? currentDocumentScale) * factor)
-
-  // Some Windows precision touchpads expose pinch as pointer input instead
-  // of Ctrl+wheel. Keep the two-finger gesture scoped to the PDF viewport.
+  // Two-finger touch pinch on touch devices.
   useEffect(() => {
     const el = scrollRef.current
     if (!el || !ready) return
@@ -520,10 +488,15 @@ export function PdfView({
       if (event.pointerType !== 'touch') return
       pointers.set(event.pointerId, { x: event.clientX, y: event.clientY })
       if (pointers.size === 2) {
-        actionAnchorRef.current = captureAnchorRef.current?.() ?? actionAnchorRef.current
+        const values = [...pointers.values()]
+        const centerY = (values[0].y + values[1].y) / 2
+        const rect = el.getBoundingClientRect()
+        const focusY = centerY - rect.top
+        actionAnchorRef.current = captureAnchorRef.current?.(focusY) ?? actionAnchorRef.current
         pinchStartRef.current = {
           distance: distance(),
           scale: modeRef.current === 'custom' ? scaleRef.current : commonWRef.current / (baseRef.current?.w || 1),
+          focusY,
         }
       }
     }
@@ -535,7 +508,9 @@ export function PdfView({
       const current = distance()
       if (current <= 0 || start.distance <= 0) return
       event.preventDefault()
-      applyGestureZoom(start.scale * (current / start.distance))
+      actionAnchorRef.current = captureAnchorRef.current?.(start.focusY) ?? actionAnchorRef.current
+      setScale(clampScale(Math.round(start.scale * (current / start.distance) * 100) / 100))
+      setMode('custom')
     }
     const onUp = (event: PointerEvent) => {
       pointers.delete(event.pointerId)
@@ -553,7 +528,7 @@ export function PdfView({
       pointers.clear()
       pinchStartRef.current = null
     }
-  }, [ready, applyGestureZoom])
+  }, [ready])
 
   const searchDocument = useCallback(async () => {
     const query = searchQuery.trim().toLowerCase()
@@ -608,9 +583,15 @@ export function PdfView({
       if (target && target.closest('button, aside, [role="dialog"], input, textarea, nav')) return
       const sel = window.getSelection()
       if (!sel || sel.isCollapsed) return
-      const txt = sel.toString().trim()
-      if (txt.length > 2 && sel.anchorNode && scrollRef.current && scrollRef.current.contains(sel.anchorNode)) {
+      // Read only the spans pdf.js actually rendered text into. Using
+      // Selection.toString() here would also pick up the full-page overlay
+      // boxes of blank pages that the drag passed over.
+      const txt = collectSelectionText(sel, el)
+      if (txt.length > 2) {
         onSelectRef.current?.(txt.slice(0, 3000))
+      } else if (sel.anchorNode && !isInsideDocumentText(sel.anchorNode, el)) {
+        // A drag that only grazed chrome or an empty page is not a selection.
+        sel.removeAllRanges()
       }
     }
     el.addEventListener('mousedown', onDown)
@@ -709,8 +690,6 @@ export function PdfView({
   const pdf = pdfRef.current
   const zoomMin = pct <= Math.round(SCALE_MIN * 100)
   const zoomMax = pct >= Math.round(SCALE_MAX * 100)
-  const visualZoomFactor = visualScale === null || currentDocumentScale <= 0 ? 1 : visualScale / currentDocumentScale
-  const visualZoomOrigin = zoomGestureOriginRef.current ?? (scrollRef.current?.clientHeight ?? 0) / 2
   const readerToolbar = (
     <div className="flex min-h-10 max-w-full items-center gap-1 overflow-x-auto rounded-md border border-slate-200/80 bg-white/90 px-2 py-0.5 text-[12px] text-slate-700 shadow-sm backdrop-blur dark:border-slate-700/80 dark:bg-slate-900/90 dark:text-slate-200">
       <span className="font-mono tabular-nums">{nearest}/{layout.offsets.length}</span>
@@ -769,9 +748,6 @@ export function PdfView({
             style={{
               width: scrollW,
               height: layout.totalH,
-              transform: visualZoomFactor === 1 ? undefined : `scale(${visualZoomFactor})`,
-              transformOrigin: `50% ${visualZoomOrigin}px`,
-              willChange: visualZoomFactor === 1 ? 'auto' : 'transform',
             }}
           >
             {layout.offsets.map((top, i) => (
@@ -831,6 +807,7 @@ function PageSlot({
   const textLayerRef = useRef<HTMLDivElement>(null)
   const wasActiveRef = useRef(false)
   const renderGenerationRef = useRef(0)
+  const renderedWidthRef = useRef<number>(width)
 
   useLayoutEffect(() => {
     const generation = ++renderGenerationRef.current
@@ -839,13 +816,28 @@ function PageSlot({
     if (active && pdf) {
       // Stretch the last complete raster into the new slot synchronously.
       // The replacement canvas is swapped in only after the new render is
-      // complete, so releasing a zoom gesture cannot flash or jump.
+      // complete, so zooming cannot flash white or flicker text.
       if (canvasRef.current) {
         canvasRef.current.style.width = `${Math.ceil(width)}px`
         canvasRef.current.style.height = `${Math.ceil(height)}px`
       }
-      if (textLayerRef.current) textLayerRef.current.style.visibility = 'hidden'
-      renderPage(index, width, rotation, pdf, canvasRef.current, textLayerRef.current, () => generation === renderGenerationRef.current)
+      if (textLayerRef.current) {
+        if (renderedWidthRef.current && renderedWidthRef.current > 0 && Math.abs(renderedWidthRef.current - width) > 1) {
+          const s = width / renderedWidthRef.current
+          textLayerRef.current.style.transform = `scale(${s})`
+          textLayerRef.current.style.transformOrigin = '0 0'
+        }
+      }
+      renderPage(
+        index,
+        width,
+        rotation,
+        pdf,
+        canvasRef.current,
+        textLayerRef.current,
+        () => generation === renderGenerationRef.current,
+        renderedWidthRef,
+      )
     } else if (was) {
       const c = canvasRef.current
       const t = textLayerRef.current
@@ -853,8 +845,11 @@ function PageSlot({
         c.width = 0
         c.height = 0
       }
-      if (t) t.innerHTML = ''
-      if (t) t.style.visibility = 'visible'
+      if (t) {
+        t.innerHTML = ''
+        t.style.transform = ''
+      }
+      renderedWidthRef.current = 0
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, index, width, height, pdf, rotation])
@@ -900,6 +895,7 @@ async function renderPage(
   canvas: HTMLCanvasElement | null,
   textLayer: HTMLDivElement | null,
   isCurrent: () => boolean,
+  renderedWidthRef?: React.MutableRefObject<number>,
 ) {
   if (!canvas || !textLayer) return
   const w = Math.max(60, Math.floor(width))
@@ -952,7 +948,8 @@ async function renderPage(
       textLayer.style.width = `${cssW}px`
       textLayer.style.height = `${cssH}px`
       textLayer.style.setProperty('--total-scale-factor', String(viewport.scale))
-      textLayer.style.visibility = 'visible'
+      textLayer.style.transform = ''
+      if (renderedWidthRef) renderedWidthRef.current = cssW
     } catch {
       // Page dropped out of view or cancelled mid-render.
     } finally {

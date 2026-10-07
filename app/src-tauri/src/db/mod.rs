@@ -43,6 +43,9 @@ pub mod migrations {
         if version < 1 {
             conn.execute_batch(schema::MIGRATION_001)?;
         }
+        if version < 2 {
+            let _ = conn.execute_batch(schema::MIGRATION_002);
+        }
         Ok(())
     }
 }

@@ -10,9 +10,12 @@ import { Button } from '../components/ui/button'
 import { Card, CardBody, CardHeader, CardTitle } from '../components/ui/card'
 import { Field, Input, Select } from '../components/ui/input'
 import { PageHeader } from '../components/layout/AppShell'
-import { KeyRound, Plus, ShieldCheck, Trash2 } from 'lucide-react'
+import { KeyRound, Plus, ShieldCheck, Trash2, DownloadCloud, RefreshCw, ArrowDownCircle, Volume2 } from 'lucide-react'
+import { clsx } from 'clsx'
 import { defaultAIStatus, registerOmniRouteKey, isDefaultAIProvider } from '../lib/ai/omniroute'
 import { isLocalBaseUrl } from '../lib/ai/providers'
+import { useUpdaterStore } from '../lib/updater'
+import { speechService, SPEECH_RATES, type FormattedVoice } from '../lib/speech'
 
 const PROVIDER_KINDS: { value: AIProviderKind; label: string }[] = [
   { value: 'openai', label: 'OpenAI' },
@@ -23,6 +26,73 @@ const PROVIDER_KINDS: { value: AIProviderKind; label: string }[] = [
   { value: 'custom', label: 'Custom (OpenAI-compatible)' },
   { value: 'local', label: 'Local model (Ollama / llama.cpp)' },
 ]
+
+function SettingsUpdaterControls() {
+  const { status, updateInfo, downloadProgress, errorMessage, lastChecked, checkForUpdate, downloadAndInstallUpdate } =
+    useUpdaterStore()
+
+  return (
+    <div className="space-y-3 pt-1">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50/50 p-3 dark:border-slate-800 dark:bg-slate-800/40">
+        <div className="space-y-0.5">
+          <div className="text-[13px] font-medium text-slate-800 dark:text-slate-200">
+            {status === 'checking' && 'Checking GitHub releases for updates...'}
+            {status === 'available' && `Deniz v${updateInfo?.version} is available for download!`}
+            {status === 'downloading' && `Downloading update (${downloadProgress}%)...`}
+            {status === 'up-to-date' && 'Deniz is fully up to date.'}
+            {status === 'error' && (errorMessage || 'Unable to reach update server.')}
+            {status === 'idle' && 'Release Channel: Official Stable (GitHub Releases)'}
+          </div>
+          <div className="text-[11px] text-slate-400">
+            {lastChecked
+              ? `Last checked: ${new Date(lastChecked).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+              : 'Background checks run automatically on startup.'}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {status === 'available' ? (
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => void downloadAndInstallUpdate()}
+              className="gap-1.5 text-xs bg-emerald-600 hover:bg-emerald-700 text-white"
+            >
+              <ArrowDownCircle size={13} />
+              Install Update
+            </Button>
+          ) : (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => void checkForUpdate({ silent: false })}
+              disabled={status === 'checking' || status === 'downloading'}
+              className="gap-1.5 text-xs"
+            >
+              <RefreshCw size={12} className={status === 'checking' ? 'animate-spin text-emerald-500' : ''} />
+              {status === 'checking' ? 'Checking...' : 'Check for Updates'}
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {status === 'downloading' && (
+        <div className="space-y-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3">
+          <div className="flex justify-between text-xs font-medium text-emerald-800 dark:text-emerald-200">
+            <span>Downloading and preparing installation...</span>
+            <span>{downloadProgress}%</span>
+          </div>
+          <div className="h-2 w-full bg-emerald-200 dark:bg-emerald-950 rounded-full overflow-hidden">
+            <div
+              className="h-full bg-emerald-500 rounded-full transition-all duration-200"
+              style={{ width: `${downloadProgress}%` }}
+            />
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
 
 export function SettingsPage() {
   const settings = useApp((s) => s.settings)
@@ -36,6 +106,29 @@ export function SettingsPage() {
   const [providerModel, setProviderModel] = useState('')
   const [usage, setUsage] = useState<{ tokens: number; cost: number; calls: number; cached: number } | null>(null)
   const [defaultStatus, setDefaultStatus] = useState<'online' | 'offline'>('offline')
+  const [speechRate, setSpeechRate] = useState<number>(() => speechService.getRate())
+  const [selectedVoice, setSelectedVoice] = useState<string>(() => speechService.getVoiceURI())
+  const [availableVoices, setAvailableVoices] = useState<FormattedVoice[]>(() => speechService.getAvailableVoices())
+
+  useEffect(() => {
+    const unsub = speechService.subscribe((st) => {
+      setSpeechRate(st.rate)
+      setSelectedVoice(st.selectedVoiceURI)
+    })
+    setAvailableVoices(speechService.getAvailableVoices())
+    const onVoicesChanged = () => {
+      setAvailableVoices(speechService.getAvailableVoices())
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.addEventListener('voiceschanged', onVoicesChanged)
+    }
+    return () => {
+      unsub()
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.removeEventListener('voiceschanged', onVoicesChanged)
+      }
+    }
+  }, [])
 
   useEffect(() => {
     void loadProviders()
@@ -297,6 +390,27 @@ export function SettingsPage() {
         </Card>
 
         {/* Reader */}
+        {/* General */}
+        <Card>
+          <CardHeader>
+            <CardTitle>General</CardTitle>
+          </CardHeader>
+          <CardBody className="flex items-center justify-between">
+            <div>
+              <div className="text-[13px] font-medium text-slate-800 dark:text-slate-200">Welcome Tour</div>
+              <div className="text-[11px] text-slate-400">Review app features and personalize your learning workspace.</div>
+            </div>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => useApp.getState().setRoute({ name: 'onboarding' })}
+            >
+              Take the tour
+            </Button>
+          </CardBody>
+        </Card>
+
+        {/* Reader */}
         <Card>
           <CardHeader>
             <CardTitle>Reader</CardTitle>
@@ -341,13 +455,15 @@ export function SettingsPage() {
           </CardBody>
         </Card>
 
-        {/* Audio */}
+        {/* Audio & Speech */}
         <Card>
           <CardHeader>
-            <CardTitle>Audio</CardTitle>
+            <CardTitle className="flex items-center gap-2">
+              <Volume2 size={15} className="text-emerald-500" /> Audio & Speech
+            </CardTitle>
           </CardHeader>
-          <CardBody className="space-y-4">
-            <Field label="Default volume">
+          <CardBody className="space-y-5">
+            <Field label="Background audio volume">
               <Input
                 type="range"
                 min={0}
@@ -361,15 +477,118 @@ export function SettingsPage() {
                 }}
               />
             </Field>
-            <label className="flex items-center gap-2 text-[13px]">
+
+            <div className="border-t border-slate-200/80 pt-4 dark:border-slate-700/80 space-y-4">
+              <div>
+                <div className="text-[13px] font-semibold text-slate-800 dark:text-slate-200">
+                  AI Assistant Speech (Text-to-Speech)
+                </div>
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                  Natural human voice engine for listening to explanations, study notes, and answers.
+                </p>
+              </div>
+
+              {/* Speed selection */}
+              <div>
+                <label className="block text-[12px] font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                  Reading Speed
+                </label>
+                <div className="flex flex-wrap gap-1.5">
+                  {SPEECH_RATES.map((r) => {
+                    const isSelected = speechRate === r
+                    return (
+                      <button
+                        key={r}
+                        type="button"
+                        onClick={() => {
+                          speechService.setRate(r)
+                          setSpeechRate(r)
+                        }}
+                        className={clsx(
+                          'rounded-md px-3 py-1.5 text-xs font-medium transition-all cursor-pointer',
+                          isSelected
+                            ? 'bg-emerald-600 text-white shadow-xs font-semibold'
+                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700',
+                        )}
+                      >
+                        {r}x {r === 1.25 ? '· Natural' : r === 1.0 ? '· Normal' : r === 1.5 ? '· Fast' : r === 2.0 ? '· Turbo' : ''}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+
+              {/* Voice selection */}
+              <div className="space-y-2">
+                <Field label="Voice Persona" hint="Choose from your available natural voices. Edge Natural and modern OS voices sound like real human narrators.">
+                  <div className="flex flex-wrap sm:flex-nowrap gap-2 items-center">
+                    <div className="flex-1 min-w-[200px]">
+                      <Select
+                        value={selectedVoice}
+                        onChange={(val) => {
+                          speechService.setVoiceURI(val)
+                          setSelectedVoice(val)
+                        }}
+                        options={[
+                          { value: '', label: '✨ Auto (Best Natural Voice)' },
+                          ...availableVoices.map((v) => ({
+                            value: v.voiceURI,
+                            label: `${v.displayName} (${v.lang})`,
+                          })),
+                        ]}
+                      />
+                    </div>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => {
+                        speechService.speak(
+                          'test-sample',
+                          'Hello! I am your Deniz study assistant, reading your notes and explanations with high clarity and natural speed.',
+                          speechRate,
+                          selectedVoice || undefined,
+                        )
+                      }}
+                      className="shrink-0 flex items-center gap-1.5"
+                      title="Play voice preview"
+                    >
+                      <Volume2 size={13} />
+                      <span>Test Voice</span>
+                    </Button>
+                  </div>
+                </Field>
+              </div>
+            </div>
+
+            <label className="flex items-center gap-2 text-[13px] pt-1">
               <input
                 type="checkbox"
                 checked={settings.audio_shuffle}
                 onChange={(e) => setSettings({ audio_shuffle: e.target.checked })}
                 className="accent-sky-500"
               />
-              Shuffle by default
+              Shuffle background tracks by default
             </label>
+          </CardBody>
+        </Card>
+
+        {/* Updates */}
+        <Card>
+          <CardHeader>
+            <div className="flex items-center justify-between">
+              <CardTitle className="flex items-center gap-2">
+                <DownloadCloud size={14} className="text-emerald-500" /> Application Updates
+              </CardTitle>
+              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-mono font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                v1.0.0
+              </span>
+            </div>
+          </CardHeader>
+          <CardBody className="space-y-3">
+            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+              Deniz automatically checks for official releases in the background. You can also trigger an immediate check below.
+            </p>
+            <SettingsUpdaterControls />
           </CardBody>
         </Card>
 
@@ -390,6 +609,24 @@ export function SettingsPage() {
               paragraphs) is sent to your configured AI provider — never the whole document, and never other
               documents.
             </p>
+
+            <div className="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50/50 p-3 dark:border-slate-800 dark:bg-slate-800/40">
+              <div className="space-y-0.5 pr-4">
+                <div className="text-[13px] font-medium text-slate-800 dark:text-slate-200">
+                  Share Anonymous Usage Analytics
+                </div>
+                <div className="text-[11px] text-slate-400 leading-normal">
+                  Helps us improve Deniz by reporting anonymous feature frequency and crash diagnostics. Never shares your documents, personal files, or API keys.
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.telemetry_enabled !== false}
+                onChange={(e) => setSettings({ telemetry_enabled: e.target.checked })}
+                className="accent-emerald-500 h-4 w-4 shrink-0 cursor-pointer"
+              />
+            </div>
+
             <div className="flex items-center justify-between rounded-lg border border-rose-200/60 p-3">
               <div>
                 <div className="text-[13px] font-medium text-rose-600 dark:text-rose-400">Delete all data</div>
@@ -399,7 +636,7 @@ export function SettingsPage() {
                 variant="danger"
                 size="sm"
                 onClick={async () => {
-                  if (!confirm('Delete ALL local data? This cannot be undone.')) return
+                  if (!confirm('Delete all local data? This will clear your downloaded documents, study notes, and reading history permanently.')) return
                   localStorage.clear()
                   const db = (await import('../lib/db')).getDB
                   const d = await db()

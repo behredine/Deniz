@@ -11,6 +11,9 @@ node_modules
 dist
 dist-ssr
 *.local
+_mathtestout
+_notetestout
+_selectiontestout
 src-tauri/target
 src-tauri/gen
 

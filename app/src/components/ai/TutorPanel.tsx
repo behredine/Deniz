@@ -65,20 +65,30 @@ export function TutorPanel({
   const [error, setError] = useState<string | null>(null)
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null)
   const [isPaused, setIsPaused] = useState<boolean>(false)
+  const [speechRate, setSpeechRate] = useState<number>(() => speechService.getRate())
   const endRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
   // Listen to speech synthesis state updates
   useEffect(() => {
-    const unsubscribe = speechService.subscribe((activeId, _speaking, paused) => {
-      setSpeakingMsgId(activeId)
-      setIsPaused(paused)
+    const unsubscribe = speechService.subscribe((state) => {
+      setSpeakingMsgId(state.activeId)
+      setIsPaused(state.isPaused)
+      setSpeechRate(state.rate)
     })
     return () => {
       unsubscribe()
       speechService.stop()
     }
   }, [])
+
+  const cycleSpeechRate = () => {
+    const rates = [1.0, 1.25, 1.5, 1.75, 2.0]
+    const current = speechService.getRate()
+    const idx = rates.indexOf(current)
+    const next = idx === -1 || idx === rates.length - 1 ? rates[0] : rates[idx + 1]
+    speechService.setRate(next)
+  }
 
   // Sync selected text when passed from reader selection ("Ask Deniz")
   useEffect(() => {
@@ -535,7 +545,7 @@ export function TutorPanel({
                   </div>
                   <div className="flex items-center gap-1 font-normal">
                     {speakingMsgId === m.id ? (
-                      <div className="flex items-center gap-1 bg-emerald-500/10 dark:bg-emerald-500/20 rounded-md px-1.5 py-0.5 border border-emerald-500/30">
+                      <div className="flex items-center gap-1.5 bg-emerald-500/10 dark:bg-emerald-500/20 rounded-md px-2 py-0.5 border border-emerald-500/30">
                         <button
                           type="button"
                           onClick={() => speechService.speak(m.id, m.content)}
@@ -548,6 +558,17 @@ export function TutorPanel({
                         </button>
                         <button
                           type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            cycleSpeechRate()
+                          }}
+                          className="rounded bg-emerald-600/15 dark:bg-emerald-400/20 px-1.5 py-0.2 text-[10px] font-bold text-emerald-800 dark:text-emerald-200 hover:bg-emerald-600/30 transition-colors cursor-pointer"
+                          title="Reading speed (click to cycle: 1x, 1.25x, 1.5x, 1.75x, 2x)"
+                        >
+                          {speechRate}x
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => speechService.stop()}
                           className="text-slate-400 hover:text-rose-500 ml-0.5 transition-colors cursor-pointer"
                           title="Stop audio"
@@ -557,16 +578,26 @@ export function TutorPanel({
                         </button>
                       </div>
                     ) : (
-                      <button
-                        type="button"
-                        onClick={() => speechService.speak(m.id, m.content)}
-                        className="flex items-center gap-1 text-[10.5px] text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-300 rounded px-1.5 py-0.5 hover:bg-slate-200/50 dark:hover:bg-slate-700/50 transition-colors cursor-pointer"
-                        title="Listen to this response"
-                        aria-label="Listen to response"
-                      >
-                        <Volume2 size={12} strokeWidth={2.2} />
-                        <span>Listen</span>
-                      </button>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => speechService.speak(m.id, m.content)}
+                          className="flex items-center gap-1 text-[10.5px] text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-300 rounded px-1.5 py-0.5 hover:bg-slate-200/50 dark:hover:bg-slate-700/50 transition-colors cursor-pointer"
+                          title={`Listen to this response (${speechRate}x speed)`}
+                          aria-label="Listen to response"
+                        >
+                          <Volume2 size={12} strokeWidth={2.2} />
+                          <span>Listen</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={cycleSpeechRate}
+                          className="text-[10px] font-mono text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 rounded px-1 py-0.5 hover:bg-slate-200/50 dark:hover:bg-slate-700/50 transition-colors cursor-pointer"
+                          title="Reading speed (click to cycle: 1x, 1.25x, 1.5x, 1.75x, 2x)"
+                        >
+                          {speechRate}x
+                        </button>
+                      </div>
                     )}
                   </div>
                 </div>

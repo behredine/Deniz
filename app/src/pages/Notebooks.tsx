@@ -11,9 +11,12 @@ import { Card, CardBody } from '../components/ui/card'
 import { Button } from '../components/ui/button'
 import { PageHeader } from '../components/layout/AppShell'
 import { exportCompiledNotebookPdf, printCompiledNotebook } from '../lib/notebookPdf'
-import { compileNotebookAI } from '../lib/ai'
-import type { CompiledNotebook, Note } from '../types'
+import { compileNotebookAI, editSlideAI } from '../lib/ai'
+import { renderDiagramSvg, getCanonicalDiagramForTopic, autoSynthesizeDiagram } from '../lib/diagramRenderer'
+import type { CompiledNotebook, CompiledSection, Note } from '../types'
 import { FormattedMessage } from '../components/ai/FormattedMessage'
+import { BrandIcon } from '../components/ui/BrandIcon'
+import { toast } from '../stores/useToast'
 import {
   FileDown,
   Printer,
@@ -35,6 +38,14 @@ import {
   RotateCcw,
   Presentation,
   FileText,
+  Undo2,
+  Plus,
+  Sliders,
+  Send,
+  ChevronLeft,
+  ChevronRight,
+  Workflow,
+  Copy,
 } from 'lucide-react'
 import { clsx } from 'clsx'
 
@@ -103,6 +114,18 @@ export function NotebooksPage({ documentId }: { documentId?: string }) {
   const [exportingPdf, setExportingPdf] = useState(false)
   const [exportSuccess, setExportSuccess] = useState(false)
   const [exportLayout, setExportLayout] = useState<'slides' | 'document'>('slides')
+
+  // ── Presentation Slide Studio State ──────────────────────────
+  const [activeSlideIndex, setActiveSlideIndex] = useState(0)
+  const [undoStack, setUndoStack] = useState<CompiledNotebook[]>([])
+  const [studioTab, setStudioTab] = useState<'copilot' | 'inspector'>('copilot')
+  const [copilotInput, setCopilotInput] = useState('')
+  const [copilotLoading, setCopilotLoading] = useState(false)
+  const [copilotHistory, setCopilotHistory] = useState<Record<string, { role: 'user' | 'assistant'; content: string }[]>>({})
+  const [editingTitleInline, setEditingTitleInline] = useState(false)
+  const [inlineTitleValue, setInlineTitleValue] = useState('')
+  const [editingTakeawayInline, setEditingTakeawayInline] = useState(false)
+  const [inlineTakeawayValue, setInlineTakeawayValue] = useState('')
 
   // Current document object
   const activeDocument = useMemo(
@@ -188,7 +211,7 @@ export function NotebooksPage({ documentId }: { documentId?: string }) {
     if (notesToCompile.length === 0) return
 
     if (!activeProvider) {
-      setCompileError('No AI provider configured. Add an API key in Settings → AI to compile notebooks.')
+      setCompileError('To generate slide decks and notebooks, please connect an AI model in Settings.')
       setShowCompileModal(true)
       return
     }
@@ -208,11 +231,246 @@ export function NotebooksPage({ documentId }: { documentId?: string }) {
         { provider: activeProvider, providerKind: activeProvider.kind, strategy: 'balanced' },
       )
       setCompiledNotebook(result)
+      setActiveSlideIndex(0)
+      setUndoStack([])
+      setCopilotHistory({})
     } catch (e) {
       console.error('Compilation failed:', e)
-      setCompileError(e instanceof Error ? e.message : 'Notebook compilation failed')
+      setCompileError('We couldn\'t generate the presentation deck right now. Please check your connection and try again.')
     } finally {
       setCompiling(false)
+    }
+  }
+
+  // Slide list computed for PowerPoint Slide Studio
+  const slideList = useMemo(() => {
+    if (!compiledNotebook) return []
+    const list: {
+      id: string
+      type: 'cover' | 'agenda' | 'section'
+      title: string
+      chapterIndex?: number
+      sectionIndex?: number
+      chapterTitle?: string
+      section?: CompiledSection
+    }[] = []
+
+    // Slide 1: Cover
+    list.push({
+      id: 'slide-cover',
+      type: 'cover',
+      title: compiledNotebook.title || 'Cover Slide',
+    })
+
+    // Slide 2: Agenda (if multi-chapter or > 3 sections)
+    const totalSecs = compiledNotebook.chapters.reduce((acc, c) => acc + (c.sections?.length || 0), 0)
+    if (compiledNotebook.chapters.length >= 2 || totalSecs >= 4) {
+      list.push({
+        id: 'slide-agenda',
+        type: 'agenda',
+        title: 'Executive Agenda & Roadmap',
+      })
+    }
+
+    // Topic slides
+    compiledNotebook.chapters.forEach((ch, chIdx) => {
+      ch.sections.forEach((sec, sIdx) => {
+        list.push({
+          id: `slide-${chIdx}-${sIdx}`,
+          type: 'section',
+          title: sec.title || `Topic ${chIdx + 1}.${sIdx + 1}`,
+          chapterIndex: chIdx,
+          sectionIndex: sIdx,
+          chapterTitle: ch.title,
+          section: sec,
+        })
+      })
+    })
+
+    return list
+  }, [compiledNotebook])
+
+  // Bound activeSlideIndex
+  useEffect(() => {
+    if (activeSlideIndex >= slideList.length && slideList.length > 0) {
+      setActiveSlideIndex(slideList.length - 1)
+    }
+  }, [slideList.length, activeSlideIndex])
+
+  // Active section helper
+  const activeSlide = slideList[activeSlideIndex]
+  const activeSection = activeSlide?.type === 'section' ? activeSlide.section : undefined
+
+  // Update current section with undo tracking
+  const updateCurrentSection = (updates: Partial<CompiledSection>) => {
+    if (!compiledNotebook || !activeSlide || activeSlide.type !== 'section') return
+    const chIdx = activeSlide.chapterIndex!
+    const sIdx = activeSlide.sectionIndex!
+
+    setUndoStack((prev) => [...prev.slice(-10), compiledNotebook])
+
+    const nextChapters = compiledNotebook.chapters.map((ch, cI) => {
+      if (cI !== chIdx) return ch
+      return {
+        ...ch,
+        sections: ch.sections.map((sec, sI) => {
+          if (sI !== sIdx) return sec
+          return { ...sec, ...updates }
+        }),
+      }
+    })
+
+    setCompiledNotebook({ ...compiledNotebook, chapters: nextChapters })
+  }
+
+  // Undo last edit
+  const handleUndo = () => {
+    if (undoStack.length === 0) return
+    const prev = undoStack[undoStack.length - 1]
+    setUndoStack((s) => s.slice(0, -1))
+    setCompiledNotebook(prev)
+  }
+
+  // Add a new slide to current chapter
+  const handleAddSlide = () => {
+    if (!compiledNotebook || compiledNotebook.chapters.length === 0) return
+    setUndoStack((prev) => [...prev.slice(-10), compiledNotebook])
+    const newSection: CompiledSection = {
+      title: 'New Study Topic',
+      content: '• **Core Concept**: Enter key theoretical definition here.\n• **Mechanism**: Explain the step-by-step transformation.\n• **Implications**: High-yield takeaway for revision.',
+      takeaway: 'Key takeaway summarizing the core principle.',
+      layout: '2-column',
+    }
+    const targetChapterIdx = Math.max(0, activeSlide?.chapterIndex ?? 0)
+    const nextChapters = compiledNotebook.chapters.map((ch, idx) => {
+      if (idx !== targetChapterIdx) return ch
+      return { ...ch, sections: [...ch.sections, newSection] }
+    })
+    setCompiledNotebook({
+      ...compiledNotebook,
+      total_notes_compiled: compiledNotebook.total_notes_compiled + 1,
+      chapters: nextChapters,
+    })
+    setTimeout(() => {
+      setActiveSlideIndex(slideList.length)
+    }, 50)
+  }
+
+  // Delete current slide
+  const handleDeleteSlide = (slideIndexToDelete: number) => {
+    if (!compiledNotebook) return
+    const target = slideList[slideIndexToDelete]
+    if (!target || target.type !== 'section') return
+    if (!confirm(`Delete slide "${target.title}"?`)) return
+
+    setUndoStack((prev) => [...prev.slice(-10), compiledNotebook])
+    const chIdx = target.chapterIndex!
+    const sIdx = target.sectionIndex!
+
+    const nextChapters = compiledNotebook.chapters
+      .map((ch, cI) => {
+        if (cI !== chIdx) return ch
+        return {
+          ...ch,
+          sections: ch.sections.filter((_, sI) => sI !== sIdx),
+        }
+      })
+      .filter((ch) => ch.sections.length > 0)
+
+    setCompiledNotebook({
+      ...compiledNotebook,
+      chapters: nextChapters,
+    })
+
+    if (activeSlideIndex >= slideIndexToDelete && activeSlideIndex > 0) {
+      setActiveSlideIndex(activeSlideIndex - 1)
+    }
+  }
+
+  // Duplicate current slide
+  const handleDuplicateSlide = (slideIndexToDup: number) => {
+    if (!compiledNotebook) return
+    const target = slideList[slideIndexToDup]
+    if (!target || target.type !== 'section' || !target.section) return
+
+    setUndoStack((prev) => [...prev.slice(-10), compiledNotebook])
+    const chIdx = target.chapterIndex!
+    const sIdx = target.sectionIndex!
+
+    const duplicated: CompiledSection = {
+      ...target.section,
+      title: `${target.section.title} (Copy)`,
+    }
+
+    const nextChapters = compiledNotebook.chapters.map((ch, cI) => {
+      if (cI !== chIdx) return ch
+      const secs = [...ch.sections]
+      secs.splice(sIdx + 1, 0, duplicated)
+      return { ...ch, sections: secs }
+    })
+
+    setCompiledNotebook({
+      ...compiledNotebook,
+      total_notes_compiled: compiledNotebook.total_notes_compiled + 1,
+      chapters: nextChapters,
+    })
+  }
+
+  // AI Co-Pilot instruction sender
+  const handleCopilotSend = async (customPrompt?: string) => {
+    const promptToSend = (customPrompt || copilotInput).trim()
+    if (!promptToSend || !compiledNotebook || copilotLoading) return
+    if (!activeSlide || activeSlide.type !== 'section' || !activeSlide.section) {
+      toast.info('Please select a topic slide to edit.')
+      return
+    }
+    if (!activeProvider) {
+      toast.info('Please connect an AI model in Settings to edit slides.')
+      return
+    }
+
+    setCopilotLoading(true)
+    const userMsg = { role: 'user' as const, content: promptToSend }
+    const slideKey = activeSlide.id
+    setCopilotHistory((h) => ({
+      ...h,
+      [slideKey]: [...(h[slideKey] || []), userMsg],
+    }))
+    setCopilotInput('')
+
+    try {
+      const res = await editSlideAI(
+        activeSlide.section,
+        promptToSend,
+        {
+          documentTitle: compiledNotebook.document_title || compiledNotebook.title,
+          chapterTitle: activeSlide.chapterTitle,
+          slideIndex: activeSlideIndex + 1,
+          totalSlides: slideList.length,
+          modelOverride: settings.ai_model !== 'auto' ? settings.ai_model : undefined,
+        },
+        { provider: activeProvider, providerKind: activeProvider.kind, strategy: 'balanced' },
+      )
+
+      updateCurrentSection(res.updatedSection)
+
+      const assistantMsg = { role: 'assistant' as const, content: res.summary }
+      setCopilotHistory((h) => ({
+        ...h,
+        [slideKey]: [...(h[slideKey] || []), assistantMsg],
+      }))
+    } catch (e) {
+      console.error('Slide Co-Pilot error:', e)
+      const errorMsg = {
+        role: 'assistant' as const,
+        content: 'We couldn\'t revise this slide right now. Please try your request again.',
+      }
+      setCopilotHistory((h) => ({
+        ...h,
+        [slideKey]: [...(h[slideKey] || []), errorMsg],
+      }))
+    } finally {
+      setCopilotLoading(false)
     }
   }
 
@@ -229,7 +487,7 @@ export function NotebooksPage({ documentId }: { documentId?: string }) {
       }
     } catch (e) {
       console.error('PDF Export Error:', e)
-      alert(`Could not export PDF: ${e instanceof Error ? e.message : 'PDF error'}`)
+      toast.danger('We couldn\'t export your presentation PDF right now. Please try again.')
     } finally {
       setExportingPdf(false)
     }
@@ -676,253 +934,95 @@ export function NotebooksPage({ documentId }: { documentId?: string }) {
         </div>
       )}
 
-      {/* ── COMPILED NOTEBOOK PREVIEW & EXPORT MODAL ───────────────────── */}
+      {/* ── DENIZ PRESENTATION SLIDE STUDIO & NOTEBOOK EXPORT ─────────── */}
       {showCompileModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs animate-in fade-in duration-200">
-          <div className="flex flex-col h-[90vh] w-full max-w-4xl rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden">
-            {/* Modal Header */}
-            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 px-6 py-3.5 bg-slate-50/80 dark:bg-slate-900/80 shrink-0">
-              <div className="flex items-center gap-2.5">
-                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-teal-600 text-white">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-2 sm:p-4 backdrop-blur-xs animate-in fade-in duration-200">
+          <div className="flex flex-col h-[94vh] w-full max-w-[1460px] rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden">
+            {/* Studio Header Toolbar */}
+            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 px-5 py-3 bg-slate-50/90 dark:bg-slate-900/90 shrink-0 gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-teal-600 text-white shadow-xs">
                   <Sparkles size={16} />
                 </div>
-                <div>
-                  <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    Compiled Study Notebook
-                  </h3>
-                  <p className="text-[11px] text-slate-400">
-                    {activeDocument?.title} · Non-destructive synthesis
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
+                      Deniz Presentation Studio
+                    </h3>
+                    {compiledNotebook && exportLayout === 'slides' && (
+                      <span className="rounded-full bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800 px-2 py-0.5 text-[10.5px] font-semibold text-teal-700 dark:text-teal-300">
+                        Slide {activeSlideIndex + 1} of {slideList.length}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-400 truncate">
+                    {activeDocument?.title} · Interactive Study Deck Builder
                   </p>
                 </div>
               </div>
-              <div className="flex items-center gap-2">
-                {compiledNotebook && (
-                  <Button
-                    size="sm"
-                    onClick={handleExportCompiledPdf}
-                    disabled={exportingPdf}
-                    className="bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold shadow-xs"
-                  >
-                    {exportingPdf ? (
-                      <Loader2 size={13} className="animate-spin" />
-                    ) : (
-                      <FileDown size={13} />
-                    )}
-                    <span>{exportingPdf ? 'Generating PDF…' : 'Export to PDF'}</span>
-                  </Button>
-                )}
-                <button
-                  onClick={() => setShowCompileModal(false)}
-                  className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200 cursor-pointer"
-                >
-                  <X size={18} />
-                </button>
-              </div>
-            </div>
 
-            {/* Modal Content */}
-            <div className="flex-1 overflow-y-auto p-6 space-y-6">
-              {compiling ? (
-                <div className="py-20 flex flex-col items-center justify-center text-center space-y-4">
-                  <div className="relative flex items-center justify-center">
-                    <div className="h-16 w-16 rounded-full border-4 border-teal-200 dark:border-teal-900 border-t-teal-600 animate-spin" />
-                    <Sparkles size={24} className="absolute text-teal-600 dark:text-teal-400" />
-                  </div>
-                  <div className="space-y-1">
-                    <h4 className="text-sm font-semibold text-slate-800 dark:text-slate-100">
-                      Synthesizing Study Notebook…
-                    </h4>
-                    <p className="text-xs text-slate-400 max-w-sm">
-                      Deniz AI is organizing your notes into coherent chapters, removing redundancies, and crafting high-yield takeaways.
-                    </p>
-                  </div>
-                </div>
-              ) : compileError ? (
-                <div className="py-12 flex flex-col items-center justify-center text-center space-y-3">
-                  <AlertCircle size={36} className="text-rose-500" />
-                  <h4 className="text-sm font-semibold text-slate-800 dark:text-slate-100">
-                    Compilation Notice
-                  </h4>
-                  <p className="text-xs text-slate-500 max-w-md">{compileError}</p>
-                  <Button size="sm" onClick={handleCompileNotebook} className="mt-2 text-xs">
-                    <RotateCcw size={13} /> Try Again
-                  </Button>
-                </div>
-              ) : compiledNotebook ? (
-                <div className="space-y-6 max-w-3xl mx-auto">
-                  {/* Notebook Title Banner */}
-                  <div className="rounded-xl border border-teal-200/80 bg-teal-50/50 dark:border-teal-800/60 dark:bg-teal-950/20 p-5 space-y-2">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-teal-700 dark:text-teal-300">
-                      AI Study Companion
-                    </span>
-                    <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100">
-                      {compiledNotebook.title}
-                    </h2>
-                    {compiledNotebook.subtitle && (
-                      <p className="text-xs text-slate-600 dark:text-slate-300 italic">
-                        {compiledNotebook.subtitle}
-                      </p>
-                    )}
-                    <div className="flex flex-wrap items-center gap-3 pt-2 text-[11px] text-slate-500 dark:text-slate-400">
-                      <span>{compiledNotebook.total_notes_compiled} notes synthesized</span>
-                      <span>·</span>
-                      <span>{compiledNotebook.chapters.length} chapter{compiledNotebook.chapters.length === 1 ? '' : 's'}</span>
-                      <span>·</span>
-                      <span>
-                        {new Date(compiledNotebook.generated_at).toLocaleDateString(undefined, {
-                          month: 'long',
-                          day: 'numeric',
-                          year: 'numeric',
-                        })}
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Key Themes Chips */}
-                  {compiledNotebook.key_themes && compiledNotebook.key_themes.length > 0 && (
-                    <div className="space-y-2">
-                      <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                        Key Themes & Focus Areas
-                      </h4>
-                      <div className="flex flex-wrap gap-1.5">
-                        {compiledNotebook.key_themes.map((theme, i) => (
-                          <span
-                            key={i}
-                            className="rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 px-3 py-1 text-xs font-medium text-slate-700 dark:text-slate-200"
-                          >
-                            {theme}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Table of Contents Summary */}
-                  <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-2.5">
-                    <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                      Table of Contents
-                    </h4>
-                    <div className="space-y-1.5 text-xs">
-                      {compiledNotebook.chapters.map((ch, idx) => (
-                        <div key={idx} className="space-y-1">
-                          <div className="font-semibold text-slate-800 dark:text-slate-200 flex items-center justify-between">
-                            <span>Chapter {idx + 1}: {ch.title}</span>
-                            <span className="text-[11px] font-normal text-slate-400">
-                              {ch.sections.length} section{ch.sections.length === 1 ? '' : 's'}
-                            </span>
-                          </div>
-                          <div className="pl-4 space-y-0.5 text-slate-500 dark:text-slate-400 text-[11.5px]">
-                            {ch.sections.map((s, sIdx) => (
-                              <div key={sIdx} className="truncate">
-                                {idx + 1}.{sIdx + 1} {s.title}
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Chapters and Sections Details */}
-                  <div className="space-y-6 pt-2">
-                    {compiledNotebook.chapters.map((ch, chIdx) => (
-                      <div
-                        key={chIdx}
-                        className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4"
-                      >
-                        {/* Chapter Title & Summary */}
-                        <div className="border-b border-slate-100 dark:border-slate-800 pb-3">
-                          <div className="text-[10px] font-bold uppercase tracking-wider text-teal-700 dark:text-teal-400">
-                            Chapter {chIdx + 1}
-                          </div>
-                          <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                            {ch.title}
-                          </h3>
-                          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 italic">
-                            {ch.summary}
-                          </p>
-                        </div>
-
-                        {/* Chapter Sections */}
-                        <div className="space-y-5">
-                          {ch.sections.map((sec, sIdx) => (
-                            <div key={sIdx} className="space-y-2">
-                              <div className="flex items-center justify-between gap-2">
-                                <h4 className="text-xs font-semibold text-teal-800 dark:text-teal-300">
-                                  {chIdx + 1}.{sIdx + 1} {sec.title}
-                                </h4>
-                                {sec.source_pages && sec.source_pages.length > 0 && (
-                                  <span className="text-[10px] text-slate-400">
-                                    Source: p. {sec.source_pages.join(', ')}
-                                  </span>
-                                )}
-                              </div>
-
-                              <div className="text-[12.5px] leading-relaxed text-slate-700 dark:text-slate-200">
-                                <FormattedMessage content={sec.content} />
-                              </div>
-
-                              {sec.takeaway && (
-                                <div className="mt-2 rounded-lg border-l-3 border-teal-600 bg-teal-50/60 dark:bg-teal-950/30 p-2.5 text-xs text-teal-950 dark:text-teal-200">
-                                  <span className="font-bold text-[10px] uppercase tracking-wider text-teal-700 dark:text-teal-400 block mb-0.5">
-                                    Key Takeaway
-                                  </span>
-                                  {sec.takeaway}
-                                </div>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              ) : null}
-            </div>
-
-            {/* Modal Footer */}
-            <div className="flex items-center justify-between border-t border-slate-200 dark:border-slate-800 px-6 py-3 bg-slate-50 dark:bg-slate-900/90 shrink-0 gap-3">
-              {compiledNotebook ? (
-                <div className="flex items-center gap-1.5 bg-slate-200/80 dark:bg-slate-800 p-0.5 rounded-lg text-xs font-semibold">
+              {/* Center Layout Mode Switcher */}
+              {compiledNotebook && (
+                <div className="flex items-center gap-1 bg-slate-200/80 dark:bg-slate-800 p-1 rounded-lg text-xs font-semibold shrink-0">
                   <button
                     type="button"
                     onClick={() => setExportLayout('slides')}
                     className={clsx(
-                      'px-2.5 py-1 rounded-md transition-all cursor-pointer flex items-center gap-1.5',
+                      'px-3 py-1 rounded-md transition-all cursor-pointer flex items-center gap-1.5',
                       exportLayout === 'slides'
-                        ? 'bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-300 shadow-sm'
+                        ? 'bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-300 shadow-xs'
                         : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200',
                     )}
-                    title="Export as widescreen PowerPoint-style landscape presentation slides"
+                    title="16:9 Widescreen Presentation Slides with interactive Studio"
                   >
                     <Presentation size={13} />
-                    <span>PowerPoint Slides</span>
+                    <span>Presentation Slides (16:9)</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setExportLayout('document')}
                     className={clsx(
-                      'px-2.5 py-1 rounded-md transition-all cursor-pointer flex items-center gap-1.5',
+                      'px-3 py-1 rounded-md transition-all cursor-pointer flex items-center gap-1.5',
                       exportLayout === 'document'
-                        ? 'bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-300 shadow-sm'
+                        ? 'bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-300 shadow-xs'
                         : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200',
                     )}
-                    title="Export as classic A4 portrait study document"
+                    title="Classic A4 Portrait Study Companion"
                   >
                     <FileText size={13} />
                     <span>A4 Document</span>
                   </button>
                 </div>
-              ) : (
-                <span className="text-xs text-slate-400">
-                  Original notes remain saved and unmodified in your collection.
-                </span>
               )}
 
-              <div className="flex items-center gap-2">
-                <Button variant="secondary" size="sm" onClick={() => setShowCompileModal(false)}>
-                  Close
-                </Button>
+              {/* Right Toolbar Actions */}
+              <div className="flex items-center gap-2 shrink-0">
+                {undoStack.length > 0 && exportLayout === 'slides' && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={handleUndo}
+                    className="border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                    title="Undo last AI revision or edit"
+                  >
+                    <Undo2 size={13} />
+                    <span>Undo</span>
+                  </Button>
+                )}
+
+                {compiledNotebook && exportLayout === 'slides' && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={handleAddSlide}
+                    className="border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                    title="Add a new topic slide to this deck"
+                  >
+                    <Plus size={13} />
+                    <span>Add Slide</span>
+                  </Button>
+                )}
+
                 {compiledNotebook && (
                   <>
                     <Button
@@ -940,7 +1040,7 @@ export function NotebooksPage({ documentId }: { documentId?: string }) {
                       onClick={handleExportCompiledPdf}
                       disabled={exportingPdf}
                       className={clsx(
-                        'text-white text-xs font-semibold transition-all',
+                        'text-white text-xs font-semibold transition-all shadow-xs',
                         exportSuccess ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-teal-600 hover:bg-teal-700',
                       )}
                     >
@@ -963,7 +1063,813 @@ export function NotebooksPage({ documentId }: { documentId?: string }) {
                     </Button>
                   </>
                 )}
+
+                <button
+                  onClick={() => setShowCompileModal(false)}
+                  className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200 cursor-pointer ml-1"
+                >
+                  <X size={18} />
+                </button>
               </div>
+            </div>
+
+            {/* Studio Main Workspace */}
+            <div className="flex-1 overflow-hidden flex flex-col min-h-0">
+              {compiling ? (
+                <div className="flex-1 flex flex-col items-center justify-center text-center p-8 space-y-4">
+                  <div className="relative flex items-center justify-center">
+                    <div className="h-16 w-16 rounded-full border-4 border-teal-200 dark:border-teal-900 border-t-teal-600 animate-spin" />
+                    <Sparkles size={24} className="absolute text-teal-600 dark:text-teal-400" />
+                  </div>
+                  <div className="space-y-1">
+                    <h4 className="text-sm font-semibold text-slate-800 dark:text-slate-100">
+                      Synthesizing Presentation Deck…
+                    </h4>
+                    <p className="text-xs text-slate-400 max-w-sm">
+                      Deniz AI is analyzing study concepts, evaluating architecture flow diagrams, formatting KaTeX math, and structuring slides.
+                    </p>
+                  </div>
+                </div>
+              ) : compileError ? (
+                <div className="flex-1 flex flex-col items-center justify-center text-center p-8 space-y-3">
+                  <AlertCircle size={36} className="text-rose-500" />
+                  <h4 className="text-sm font-semibold text-slate-800 dark:text-slate-100">
+                    Compilation Notice
+                  </h4>
+                  <p className="text-xs text-slate-500 max-w-md">{compileError}</p>
+                  <Button size="sm" onClick={handleCompileNotebook} className="mt-2 text-xs">
+                    <RotateCcw size={13} /> Try Again
+                  </Button>
+                </div>
+              ) : compiledNotebook ? (
+                exportLayout === 'slides' ? (
+                  /* ── PRESENTATION SLIDE STUDIO (3-COLUMN LAYOUT) ────────── */
+                  <div className="flex-1 flex overflow-hidden min-h-0">
+                    {/* Left Column: Slide Thumbnails Rail */}
+                    <div className="w-64 shrink-0 border-r border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex flex-col min-h-0">
+                      <div className="p-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs font-semibold text-slate-500 dark:text-slate-400">
+                        <span className="uppercase tracking-wider text-[10.5px]">Slides ({slideList.length})</span>
+                        <button
+                          onClick={handleAddSlide}
+                          className="flex items-center gap-1 text-[11px] text-teal-600 hover:text-teal-700 dark:text-teal-400 font-medium cursor-pointer"
+                        >
+                          <Plus size={12} /> Add
+                        </button>
+                      </div>
+
+                      <div className="flex-1 overflow-y-auto p-2 space-y-2">
+                        {slideList.map((slide, idx) => {
+                          const isActive = idx === activeSlideIndex
+                          return (
+                            <div
+                              key={slide.id}
+                              onClick={() => setActiveSlideIndex(idx)}
+                              className={clsx(
+                                'group relative p-2.5 rounded-xl border text-left cursor-pointer transition-all',
+                                isActive
+                                  ? 'bg-white dark:bg-slate-800 border-teal-500 dark:border-teal-500 shadow-xs ring-2 ring-teal-500/20'
+                                  : 'bg-white/80 dark:bg-slate-850/60 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700',
+                              )}
+                            >
+                              <div className="flex items-center justify-between gap-1 mb-1">
+                                <span className={clsx(
+                                  'text-[10px] font-bold tracking-wider',
+                                  isActive ? 'text-teal-600 dark:text-teal-400' : 'text-slate-400',
+                                )}>
+                                  {idx < 9 ? `0${idx + 1}` : idx + 1}
+                                </span>
+                                <div className="flex items-center gap-1">
+                                  {slide.type === 'cover' ? (
+                                    <span className="text-[9.5px] px-1.5 py-0.5 rounded-md bg-blue-100 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-semibold">
+                                      Cover
+                                    </span>
+                                  ) : slide.type === 'agenda' ? (
+                                    <span className="text-[9.5px] px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-semibold">
+                                      Agenda
+                                    </span>
+                                  ) : slide.section?.diagram || (slide.section && getCanonicalDiagramForTopic(slide.section.title, slide.section.content)) ? (
+                                    <span className="text-[9.5px] px-1.5 py-0.5 rounded-md bg-cyan-100 dark:bg-cyan-950/60 text-cyan-700 dark:text-cyan-300 font-semibold flex items-center gap-0.5">
+                                      <Workflow size={9} /> Diagram
+                                    </span>
+                                  ) : (
+                                    <span className="text-[9.5px] px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 font-medium">
+                                      {slide.section?.layout === 'split-card' ? 'Split' : '2-Col'}
+                                    </span>
+                                  )}
+
+                                  {/* Quick Delete / Duplicate Actions for Topic Slides */}
+                                  {slide.type === 'section' && (
+                                    <div className="opacity-0 group-hover:opacity-100 flex items-center gap-1 transition-opacity">
+                                      <button
+                                        onClick={(e) => {
+                                          e.stopPropagation()
+                                          handleDuplicateSlide(idx)
+                                        }}
+                                        title="Duplicate slide"
+                                        className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                                      >
+                                        <Copy size={11} />
+                                      </button>
+                                      <button
+                                        onClick={(e) => {
+                                          e.stopPropagation()
+                                          handleDeleteSlide(idx)
+                                        }}
+                                        title="Delete slide"
+                                        className="text-slate-400 hover:text-rose-500"
+                                      >
+                                        <Trash2 size={11} />
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+
+                              <p className={clsx(
+                                'text-[11.5px] font-semibold line-clamp-2 leading-tight',
+                                isActive ? 'text-slate-900 dark:text-slate-100' : 'text-slate-600 dark:text-slate-400',
+                              )}>
+                                {slide.title}
+                              </p>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Center Column: Live 16:9 Presentation Canvas */}
+                    <div className="flex-1 min-w-0 p-4 sm:p-6 flex flex-col items-center justify-between bg-slate-100 dark:bg-slate-950 overflow-y-auto min-h-0">
+                      {/* Canvas Controls Bar */}
+                      <div className="w-full max-w-[880px] flex items-center justify-between mb-3 text-xs text-slate-500 dark:text-slate-400">
+                        <div className="flex items-center gap-2">
+                          <button
+                            onClick={() => setActiveSlideIndex((i) => Math.max(0, i - 1))}
+                            disabled={activeSlideIndex === 0}
+                            className="p-1 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-850 cursor-pointer disabled:cursor-not-allowed"
+                            title="Previous slide"
+                          >
+                            <ChevronLeft size={14} />
+                          </button>
+                          <span className="font-semibold text-slate-700 dark:text-slate-200">
+                            Slide {activeSlideIndex + 1} of {slideList.length}
+                          </span>
+                          <button
+                            onClick={() => setActiveSlideIndex((i) => Math.min(slideList.length - 1, i + 1))}
+                            disabled={activeSlideIndex === slideList.length - 1}
+                            className="p-1 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-850 cursor-pointer disabled:cursor-not-allowed"
+                            title="Next slide"
+                          >
+                            <ChevronRight size={14} />
+                          </button>
+                        </div>
+
+                        {activeSlide?.chapterTitle && (
+                          <span className="text-[11px] font-medium text-slate-400 truncate max-w-xs">
+                            {activeSlide.chapterTitle}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="w-full max-w-[880px] flex-1 min-h-[420px] bg-white rounded-xl shadow-2xl border border-slate-200/90 overflow-hidden flex flex-col p-6 sm:p-7 text-slate-800 relative shrink-0">
+                        {activeSlide?.type === 'cover' ? (
+                          /* Cover Slide Canvas */
+                          <div className="flex-1 flex flex-col justify-between -m-6 sm:-m-7 p-7 sm:p-8 bg-gradient-to-br from-[#0B1220] via-[#0F172A] to-[#1E293B] text-white border border-emerald-500/20">
+                            <div className="flex items-center justify-between">
+                              <div className="flex items-center gap-2">
+                                <BrandIcon variant="small" size={22} />
+                                <span className="text-xs font-bold tracking-widest uppercase text-emerald-400">
+                                  Deniz AI Study Deck
+                                </span>
+                              </div>
+                              <span className="text-[10px] font-bold tracking-wider px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-200 uppercase">
+                                Synthesis Deck
+                              </span>
+                            </div>
+
+                            <div className="my-auto space-y-3">
+                              <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white leading-tight">
+                                {compiledNotebook.title}
+                              </h1>
+                              {compiledNotebook.subtitle && (
+                                <p className="text-xs sm:text-sm text-slate-300 font-medium">
+                                  {compiledNotebook.subtitle}
+                                </p>
+                              )}
+
+                              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-4 border-t border-white/10 text-[10.5px]">
+                                <div>
+                                  <span className="text-emerald-400 block text-[9px] font-bold uppercase">Source Book</span>
+                                  <span className="font-semibold text-white truncate block">{compiledNotebook.document_title}</span>
+                                </div>
+                                <div>
+                                  <span className="text-emerald-400 block text-[9px] font-bold uppercase">Author</span>
+                                  <span className="font-semibold text-white truncate block">{compiledNotebook.author || 'Textbook'}</span>
+                                </div>
+                                <div>
+                                  <span className="text-emerald-400 block text-[9px] font-bold uppercase">Scope</span>
+                                  <span className="font-semibold text-white block">{compiledNotebook.total_notes_compiled} notes</span>
+                                </div>
+                                <div>
+                                  <span className="text-emerald-400 block text-[9px] font-bold uppercase">Generated</span>
+                                  <span className="font-semibold text-white block">
+                                    {new Date(compiledNotebook.generated_at).toLocaleDateString()}
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center justify-between pt-3 border-t border-white/10 text-[10px] text-slate-400">
+                              <span>Deniz · Knowledge + Technology</span>
+                              <span>Designed for High-Impact Retention</span>
+                            </div>
+                          </div>
+                        ) : activeSlide?.type === 'agenda' ? (
+                          /* Agenda Slide Canvas */
+                          <div className="flex-1 flex flex-col justify-between">
+                            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+                              <div className="flex items-center gap-1.5 text-[10.5px] font-bold tracking-wider uppercase text-emerald-700">
+                                <BrandIcon variant="small" size={14} />
+                                <span>DENIZ STUDY DECK</span>
+                                <span className="text-slate-300">/</span>
+                                <span>EXECUTIVE ROADMAP</span>
+                              </div>
+                              <span className="text-[10px] font-bold text-slate-400">SLIDE 02 / {slideList.length < 10 ? `0${slideList.length}` : slideList.length}</span>
+                            </div>
+
+                            <div className="my-auto space-y-3">
+                              <h2 className="text-lg font-bold text-slate-900">Study & Revision Roadmap</h2>
+                              <div className="grid grid-cols-2 gap-3">
+                                {compiledNotebook.chapters.map((ch, idx) => (
+                                  <div key={idx} className="p-3 rounded-lg border border-sky-100 bg-sky-50/50 space-y-1.5">
+                                    <div className="text-xs font-bold text-slate-800">
+                                      {idx + 1 < 10 ? `0${idx + 1}` : idx + 1}. {ch.title}
+                                    </div>
+                                    <ul className="text-[11px] text-slate-600 space-y-0.5">
+                                      {ch.sections.slice(0, 4).map((s, sIdx) => (
+                                        <li key={sIdx} className="truncate">▸ {idx + 1}.{sIdx + 1} {s.title}</li>
+                                      ))}
+                                      {ch.sections.length > 4 && (
+                                        <li className="text-sky-600 text-[10px] font-medium">+ {ch.sections.length - 4} more topics</li>
+                                      )}
+                                    </ul>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+
+                            <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-[10px] text-slate-400">
+                              <span>{compiledNotebook.document_title}</span>
+                              <span>Deniz Active Presentation Deck</span>
+                            </div>
+                          </div>
+                        ) : activeSection ? (
+                          /* Topic Slide Canvas */
+                          <div className="flex-1 min-h-0 flex flex-col justify-between">
+                            {/* Slide Header Tracker */}
+                            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+                              <div className="flex items-center gap-1.5 text-[10px] font-bold tracking-wider uppercase text-emerald-700">
+                                <BrandIcon variant="small" size={14} />
+                                <span>DENIZ STUDY DECK</span>
+                                <span className="text-slate-300">/</span>
+                                <span>CHAPTER {(activeSlide.chapterIndex ?? 0) + 1} · {activeSlide.chapterTitle}</span>
+                              </div>
+                              <span className="text-[10px] font-bold text-slate-400">
+                                SLIDE {activeSlideIndex + 1 < 10 ? `0${activeSlideIndex + 1}` : activeSlideIndex + 1} / {slideList.length < 10 ? `0${slideList.length}` : slideList.length}
+                              </span>
+                            </div>
+
+                            {/* Slide Title with Inline Edit */}
+                            <div className="my-1.5">
+                              {editingTitleInline ? (
+                                <input
+                                  type="text"
+                                  value={inlineTitleValue}
+                                  onChange={(e) => setInlineTitleValue(e.target.value)}
+                                  onBlur={() => {
+                                    if (inlineTitleValue.trim()) {
+                                      updateCurrentSection({ title: inlineTitleValue.trim() })
+                                    }
+                                    setEditingTitleInline(false)
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      if (inlineTitleValue.trim()) {
+                                        updateCurrentSection({ title: inlineTitleValue.trim() })
+                                      }
+                                      setEditingTitleInline(false)
+                                    }
+                                  }}
+                                  autoFocus
+                                  className="w-full text-base sm:text-lg font-bold text-slate-900 border-b border-teal-500 bg-teal-50/50 px-1 py-0.5 focus:outline-none"
+                                />
+                              ) : (
+                                <h2
+                                  onClick={() => {
+                                    setInlineTitleValue(activeSection.title)
+                                    setEditingTitleInline(true)
+                                  }}
+                                  title="Click to edit slide title"
+                                  className="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight cursor-text hover:text-teal-700 transition-colors flex items-center gap-1.5 group"
+                                >
+                                  <span>{(activeSlide.chapterIndex ?? 0) + 1}.{(activeSlide.sectionIndex ?? 0) + 1} {activeSection.title}</span>
+                                  <Edit3 size={12} className="opacity-0 group-hover:opacity-40 text-slate-400" />
+                                </h2>
+                              )}
+                            </div>
+
+                            {/* Main Presentation Grid */}
+                            {(() => {
+                              let embeddedDiagram: string | null = null
+                              const cleanContent = (activeSection.content || '').replace(
+                                /```(?:mermaid|flowchart|diagram)\s*\n([\s\S]*?)```/gi,
+                                (_, code) => {
+                                  if (!embeddedDiagram) embeddedDiagram = code.trim()
+                                  return ''
+                                },
+                              ).trim()
+
+                              const effectiveDiagram =
+                                activeSection.diagram?.trim() ||
+                                embeddedDiagram ||
+                                autoSynthesizeDiagram(activeSection.title, activeSection.content, activeSection.takeaway)
+
+                              return (
+                                <div className="grid gap-3.5 flex-1 min-h-0 grid-cols-2 items-stretch">
+                                  {/* Left Card: Core Principles */}
+                                  <div className="p-3.5 rounded-xl border border-sky-100 bg-sky-50/40 flex flex-col overflow-hidden">
+                                    <div className="text-[9.5px] font-bold uppercase tracking-wider text-sky-700 mb-2 flex items-center gap-1">
+                                      <span>📌</span>
+                                      <span>CORE ARCHITECTURAL PRINCIPLES</span>
+                                    </div>
+                                    {activeSection.objectives && activeSection.objectives.length > 0 && (
+                                      <div className="mb-2 p-2 rounded-lg bg-emerald-50/80 border border-emerald-200 text-emerald-800 text-[10.5px]">
+                                        <div className="font-extrabold text-[8.5px] uppercase tracking-wider text-emerald-700 mb-1 flex items-center gap-1">
+                                          <span>🎯</span>
+                                          <span>LEARNING OBJECTIVES</span>
+                                        </div>
+                                        <ul className="list-disc pl-4 space-y-0.5 text-[11px]">
+                                          {activeSection.objectives.map((obj, i) => (
+                                            <li key={i}>{obj}</li>
+                                          ))}
+                                        </ul>
+                                      </div>
+                                    )}
+                                    <div className="text-[12px] leading-relaxed text-slate-700 overflow-y-auto space-y-1.5 flex-1">
+                                      <FormattedMessage content={cleanContent || activeSection.content} />
+                                    </div>
+                                    {activeSection.self_assessment && activeSection.self_assessment.length > 0 && (
+                                      <div className="mt-2.5 p-2 rounded-lg bg-emerald-50/70 border border-emerald-200 text-[10.5px]">
+                                        <div className="font-extrabold text-[8.5px] uppercase tracking-wider text-emerald-700 mb-1 flex items-center gap-1">
+                                          <span>❓</span>
+                                          <span>ACTIVE RECALL & SELF-ASSESSMENT</span>
+                                        </div>
+                                        <ul className="list-disc pl-4 space-y-1 text-emerald-950 text-[11px]">
+                                          {activeSection.self_assessment.map((q, idx) => (
+                                            <li key={idx}>{q}</li>
+                                          ))}
+                                        </ul>
+                                      </div>
+                                    )}
+                                  </div>
+
+                                  {/* Right Card: Diagram / Math / Application */}
+                                  <div className="p-3.5 rounded-xl border border-sky-100 bg-sky-50/40 flex flex-col justify-between overflow-hidden min-h-0">
+                                    <div className="text-[9.5px] font-bold uppercase tracking-wider text-sky-700 mb-2 flex items-center justify-between shrink-0">
+                                      <div className="flex items-center gap-1">
+                                        <span>📐</span>
+                                        <span>SYSTEM ARCHITECTURE & VECTOR FLOW</span>
+                                      </div>
+                                      <button
+                                        onClick={() => setStudioTab('inspector')}
+                                        className="text-[9.5px] text-teal-600 hover:text-teal-700 font-semibold cursor-pointer"
+                                        title="Customize or edit diagram syntax"
+                                      >
+                                        Edit Diagram
+                                      </button>
+                                    </div>
+
+                                    <div
+                                      className="relative flex-1 min-h-0 w-full overflow-hidden"
+                                      dangerouslySetInnerHTML={{
+                                        __html: renderDiagramSvg(effectiveDiagram, { fit: true }),
+                                      }}
+                                    />
+                                  </div>
+                                </div>
+                              )
+                            })()}
+
+                            {/* Bottom Banner: Key Takeaway */}
+                            {activeSection.takeaway && (
+                              <div
+                                onClick={() => {
+                                  setInlineTakeawayValue(activeSection.takeaway || '')
+                                  setEditingTakeawayInline(true)
+                                }}
+                                className="mt-2 rounded-lg border-l-4 border-teal-500 bg-teal-50/70 p-2 text-[11px] text-slate-800 cursor-text hover:bg-teal-50 transition-colors"
+                              >
+                                {editingTakeawayInline ? (
+                                  <input
+                                    type="text"
+                                    value={inlineTakeawayValue}
+                                    onChange={(e) => setInlineTakeawayValue(e.target.value)}
+                                    onBlur={() => {
+                                      updateCurrentSection({ takeaway: inlineTakeawayValue })
+                                      setEditingTakeawayInline(false)
+                                    }}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') {
+                                        updateCurrentSection({ takeaway: inlineTakeawayValue })
+                                        setEditingTakeawayInline(false)
+                                      }
+                                    }}
+                                    autoFocus
+                                    className="w-full text-[11px] bg-white border border-teal-400 rounded px-1.5 py-0.5 focus:outline-none"
+                                  />
+                                ) : (
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="font-extrabold text-[9px] uppercase tracking-wider text-teal-700 shrink-0">
+                                      ⚡ KEY TAKEAWAY:
+                                    </span>
+                                    <span className="truncate">{activeSection.takeaway}</span>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+
+                            {/* Slide Footer */}
+                            <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-[10px] text-slate-400">
+                              <span>
+                                {activeSection.source_pages && activeSection.source_pages.length > 0
+                                  ? `${compiledNotebook.document_title} · Source: p. ${activeSection.source_pages.join(', ')}`
+                                  : compiledNotebook.document_title}
+                              </span>
+                              <span>Deniz Active Study Deck</span>
+                            </div>
+                          </div>
+                        ) : null}
+                      </div>
+
+                      {/* Navigation Tip */}
+                      <span className="text-[10px] text-slate-400 mt-2">
+                        Click on title or takeaway to edit inline · Use ◀ / ▶ arrows or thumbnail strip to navigate
+                      </span>
+                    </div>
+
+                    {/* Right Column: AI Co-Pilot & Slide Inspector */}
+                    <div className="w-80 shrink-0 border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col min-h-0">
+                      {/* Tab Header */}
+                      <div className="flex items-center border-b border-slate-200 dark:border-slate-800 text-xs font-semibold">
+                        <button
+                          type="button"
+                          onClick={() => setStudioTab('copilot')}
+                          className={clsx(
+                            'flex-1 py-2.5 text-center transition-colors flex items-center justify-center gap-1.5 cursor-pointer',
+                            studioTab === 'copilot'
+                              ? 'text-teal-600 dark:text-teal-400 border-b-2 border-teal-600 dark:border-teal-400 bg-teal-50/40 dark:bg-teal-950/20'
+                              : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200',
+                          )}
+                        >
+                          <Sparkles size={13} />
+                          <span>AI Co-Pilot</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setStudioTab('inspector')}
+                          className={clsx(
+                            'flex-1 py-2.5 text-center transition-colors flex items-center justify-center gap-1.5 cursor-pointer',
+                            studioTab === 'inspector'
+                              ? 'text-teal-600 dark:text-teal-400 border-b-2 border-teal-600 dark:border-teal-400 bg-teal-50/40 dark:bg-teal-950/20'
+                              : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200',
+                          )}
+                        >
+                          <Sliders size={13} />
+                          <span>Inspector</span>
+                        </button>
+                      </div>
+
+                      {/* Tab Content */}
+                      <div className="flex-1 overflow-y-auto p-3.5 space-y-4 min-h-0">
+                        {studioTab === 'copilot' ? (
+                          /* AI Co-Pilot Chat View */
+                          <div className="flex flex-col h-full space-y-3">
+                            {/* Slide Focus Banner */}
+                            <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700/80 text-xs">
+                              <span className="text-[10px] font-bold text-teal-600 dark:text-teal-400 uppercase tracking-wider block">
+                                Focus Slide
+                              </span>
+                              <p className="font-semibold text-slate-800 dark:text-slate-200 truncate">
+                                {activeSlide?.title}
+                              </p>
+                            </div>
+
+                            {/* Quick Action Accelerator Chips */}
+                            {activeSlide?.type === 'section' && (
+                              <div className="space-y-1.5">
+                                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
+                                  Quick Actions
+                                </span>
+                                <div className="flex flex-wrap gap-1">
+                                  <button
+                                    onClick={() => handleCopilotSend("Analyze this topic and generate a clear 3-to-4 node Mermaid flowchart in the diagram field showing the architectural flow or sequence.")}
+                                    disabled={copilotLoading}
+                                    className="px-2 py-1 rounded-md text-[10.5px] font-medium bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 border border-teal-200 dark:border-teal-800 hover:bg-teal-100 cursor-pointer disabled:opacity-50"
+                                  >
+                                    📐 Add Diagram
+                                  </button>
+                                  <button
+                                    onClick={() => handleCopilotSend("Rewrite the bullet points to be more punchy, concise, and high-impact for presentation slides. Maximum 3-4 points.")}
+                                    disabled={copilotLoading}
+                                    className="px-2 py-1 rounded-md text-[10.5px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-200 cursor-pointer disabled:opacity-50"
+                                  >
+                                    ⚡ Punchy & Short
+                                  </button>
+                                  <button
+                                    onClick={() => handleCopilotSend("Restructure this slide into a comparative analysis between the two main opposing concepts or paradigms. Set layout to split-card.")}
+                                    disabled={copilotLoading}
+                                    className="px-2 py-1 rounded-md text-[10.5px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-200 cursor-pointer disabled:opacity-50"
+                                  >
+                                    ⚖️ Comparison
+                                  </button>
+                                  <button
+                                    onClick={() => handleCopilotSend("Add a concrete, intuitive real-world or numerical example that demonstrates the principle clearly.")}
+                                    disabled={copilotLoading}
+                                    className="px-2 py-1 rounded-md text-[10.5px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-200 cursor-pointer disabled:opacity-50"
+                                  >
+                                    ➕ Concrete Example
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Chat Conversation History for Active Slide */}
+                            <div className="flex-1 overflow-y-auto space-y-2 pr-1 min-h-[140px] text-xs">
+                              {activeSlide && copilotHistory[activeSlide.id]?.length ? (
+                                copilotHistory[activeSlide.id].map((msg, i) => (
+                                  <div
+                                    key={i}
+                                    className={clsx(
+                                      'p-2.5 rounded-lg leading-relaxed',
+                                      msg.role === 'user'
+                                        ? 'bg-teal-600 text-white ml-3 rounded-br-none'
+                                        : 'bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 mr-3 rounded-bl-none border border-slate-200 dark:border-slate-700',
+                                    )}
+                                  >
+                                    <p className="text-[10px] font-bold opacity-60 mb-0.5 uppercase tracking-wider">
+                                      {msg.role === 'user' ? 'You' : 'Deniz Co-Pilot'}
+                                    </p>
+                                    <p>{msg.content}</p>
+                                  </div>
+                                ))
+                              ) : (
+                                <div className="text-center py-6 text-slate-400 space-y-1">
+                                  <Sparkles size={18} className="mx-auto text-teal-500 opacity-60" />
+                                  <p className="text-xs font-medium text-slate-600 dark:text-slate-400">
+                                    Slide Co-Pilot is Ready
+                                  </p>
+                                  <p className="text-[10.5px] text-slate-400 max-w-[200px] mx-auto">
+                                    Ask the AI to generate a diagram, simplify explanations, or change layout.
+                                  </p>
+                                </div>
+                              )}
+                              {copilotLoading && (
+                                <div className="p-2.5 rounded-lg bg-teal-50 dark:bg-teal-950/40 text-teal-800 dark:text-teal-200 border border-teal-200 dark:border-teal-800 flex items-center gap-2 text-xs">
+                                  <Loader2 size={13} className="animate-spin text-teal-600" />
+                                  <span>Deniz AI is revising slide…</span>
+                                </div>
+                              )}
+                            </div>
+
+                            {/* Chat Input Bar */}
+                            {activeSlide?.type === 'section' && (
+                              <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex items-center gap-1.5">
+                                <input
+                                  type="text"
+                                  value={copilotInput}
+                                  onChange={(e) => setCopilotInput(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') handleCopilotSend()
+                                  }}
+                                  placeholder="Instruct AI (e.g. 'Add a diagram showing Q, K, V')"
+                                  disabled={copilotLoading}
+                                  className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-teal-600/30 dark:text-slate-100"
+                                />
+                                <Button
+                                  size="sm"
+                                  onClick={() => handleCopilotSend()}
+                                  disabled={!copilotInput.trim() || copilotLoading}
+                                  className="h-8 w-8 p-0 bg-teal-600 hover:bg-teal-700 text-white shrink-0"
+                                >
+                                  {copilotLoading ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />}
+                                </Button>
+                              </div>
+                            )}
+                          </div>
+                        ) : activeSection ? (
+                          /* Manual Slide Inspector View */
+                          <div className="space-y-3.5 text-xs">
+                            <div>
+                              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                                Slide Title
+                              </label>
+                              <input
+                                type="text"
+                                value={activeSection.title}
+                                onChange={(e) => updateCurrentSection({ title: e.target.value })}
+                                className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-teal-500"
+                              />
+                            </div>
+
+                            <div>
+                              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                                Slide Layout
+                              </label>
+                              <select
+                                value={activeSection.layout || '2-column'}
+                                onChange={(e) =>
+                                  updateCurrentSection({
+                                    layout: e.target.value as '2-column' | 'single' | 'split-card' | 'hero-math',
+                                  })
+                                }
+                                className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs dark:text-slate-100 focus:outline-none"
+                              >
+                                <option value="2-column">2-Column (Principles + Visual)</option>
+                                <option value="split-card">Split-Card (Balanced Editorial)</option>
+                                <option value="hero-math">Hero Math Focus</option>
+                                <option value="single">Single Card (Full Width)</option>
+                              </select>
+                            </div>
+
+                            <div>
+                              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                                Core Content (Markdown & KaTeX)
+                              </label>
+                              <textarea
+                                value={activeSection.content}
+                                onChange={(e) => updateCurrentSection({ content: e.target.value })}
+                                rows={6}
+                                className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs font-mono dark:text-slate-100 focus:outline-none leading-relaxed"
+                              />
+                            </div>
+
+                            <div>
+                              <div className="flex items-center justify-between mb-1">
+                                <label className="font-semibold text-slate-700 dark:text-slate-300">
+                                  Mermaid Vector Diagram
+                                </label>
+                                {activeSection.diagram && (
+                                  <button
+                                    onClick={() => updateCurrentSection({ diagram: undefined })}
+                                    className="text-[10px] text-rose-500 hover:text-rose-600"
+                                  >
+                                    Remove
+                                  </button>
+                                )}
+                              </div>
+                              <textarea
+                                value={activeSection.diagram || ''}
+                                onChange={(e) => updateCurrentSection({ diagram: e.target.value || undefined })}
+                                placeholder={"graph LR\n  A[Input] --> B[Transform]\n  B --> C[Output]"}
+                                rows={4}
+                                className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs font-mono dark:text-slate-100 focus:outline-none leading-relaxed"
+                              />
+                            </div>
+
+                            <div>
+                              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                                Key Takeaway Banner
+                              </label>
+                              <textarea
+                                value={activeSection.takeaway || ''}
+                                onChange={(e) => updateCurrentSection({ takeaway: e.target.value })}
+                                rows={2}
+                                className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs dark:text-slate-100 focus:outline-none leading-relaxed"
+                              />
+                            </div>
+                          </div>
+                        ) : (
+                          <p className="text-xs text-slate-400 py-6 text-center">
+                            Select a topic slide to inspect properties.
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  /* ── CLASSIC A4 PORTRAIT DOCUMENT VIEW ──────────────────── */
+                  <div className="flex-1 overflow-y-auto p-6 space-y-6">
+                    <div className="space-y-6 max-w-3xl mx-auto">
+                      {/* Notebook Title Banner */}
+                      <div className="rounded-xl border border-teal-200/80 bg-teal-50/50 dark:border-teal-800/60 dark:bg-teal-950/20 p-5 space-y-2">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-teal-700 dark:text-teal-300">
+                          AI Study Companion
+                        </span>
+                        <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100">
+                          {compiledNotebook.title}
+                        </h2>
+                        {compiledNotebook.subtitle && (
+                          <p className="text-xs text-slate-600 dark:text-slate-300 italic">
+                            {compiledNotebook.subtitle}
+                          </p>
+                        )}
+                        <div className="flex flex-wrap items-center gap-3 pt-2 text-[11px] text-slate-500 dark:text-slate-400">
+                          <span>{compiledNotebook.total_notes_compiled} notes synthesized</span>
+                          <span>·</span>
+                          <span>{compiledNotebook.chapters.length} chapter{compiledNotebook.chapters.length === 1 ? '' : 's'}</span>
+                          <span>·</span>
+                          <span>
+                            {new Date(compiledNotebook.generated_at).toLocaleDateString(undefined, {
+                              month: 'long',
+                              day: 'numeric',
+                              year: 'numeric',
+                            })}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Chapters & Sections */}
+                      <div className="space-y-6 pt-2">
+                        {compiledNotebook.chapters.map((ch, chIdx) => (
+                          <div
+                            key={chIdx}
+                            className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4"
+                          >
+                            <div className="border-b border-slate-100 dark:border-slate-800 pb-3">
+                              <div className="text-[10px] font-bold uppercase tracking-wider text-teal-700 dark:text-teal-400">
+                                Chapter {chIdx + 1}
+                              </div>
+                              <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                                {ch.title}
+                              </h3>
+                              {ch.summary && (
+                                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 italic">
+                                  {ch.summary}
+                                </p>
+                              )}
+                            </div>
+
+                            <div className="space-y-5">
+                              {ch.sections.map((sec, sIdx) => (
+                                <div key={sIdx} className="space-y-2">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <h4 className="text-xs font-semibold text-teal-800 dark:text-teal-300">
+                                      {chIdx + 1}.{sIdx + 1} {sec.title}
+                                    </h4>
+                                    {sec.source_pages && sec.source_pages.length > 0 && (
+                                      <span className="text-[10px] text-slate-400">
+                                        Source: p. {sec.source_pages.join(', ')}
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  {(() => {
+                                    let embeddedDiagram: string | null = null
+                                    const cleanContent = (sec.content || '').replace(
+                                      /```(?:mermaid|flowchart|diagram)\s*\n([\s\S]*?)```/gi,
+                                      (_, code) => {
+                                        if (!embeddedDiagram) embeddedDiagram = code.trim()
+                                        return ''
+                                      },
+                                    ).trim()
+
+                                    const diagramCode =
+                                      sec.diagram?.trim() ||
+                                      embeddedDiagram ||
+                                      autoSynthesizeDiagram(sec.title, sec.content, sec.takeaway)
+
+                                    return (
+                                      <>
+                                        <div className="text-[12.5px] leading-relaxed text-slate-700 dark:text-slate-200">
+                                          <FormattedMessage content={cleanContent || sec.content} />
+                                        </div>
+                                        {diagramCode ? (
+                                          <div
+                                            className="my-3 p-3 rounded-lg border border-sky-100 bg-sky-50/30 overflow-hidden"
+                                            dangerouslySetInnerHTML={{ __html: renderDiagramSvg(diagramCode, { maxHeight: 240 }) }}
+                                          />
+                                        ) : null}
+                                      </>
+                                    )
+                                  })()}
+
+                                  {sec.takeaway && (
+                                    <div className="mt-2 rounded-lg border-l-3 border-teal-600 bg-teal-50/60 dark:bg-teal-950/30 p-2.5 text-xs text-teal-950 dark:text-teal-200">
+                                      <span className="font-bold text-[10px] uppercase tracking-wider text-teal-700 dark:text-teal-400 block mb-0.5">
+                                        Key Takeaway
+                                      </span>
+                                      {sec.takeaway}
+                                    </div>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )
+              ) : null}
             </div>
           </div>
         </div>

@@ -4,17 +4,10 @@ import * as pdfjsLib from 'pdfjs-dist'
 import type { ParsedDocument, ParsedPage, ParsedSection } from './common'
 import { clean, countWords } from './common'
 
-let workerReady = false
-
-async function ensureWorker() {
-  if (workerReady) return
-  const pdfjsWorker = await import('pdfjs-dist/build/pdf.worker.min.mjs?url')
-  pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorker.default
-  workerReady = true
-}
+import { ensurePdfWorker } from '../pdfWorker'
 
 export async function parsePdf(file: File | ArrayBuffer): Promise<ParsedDocument> {
-  await ensureWorker()
+  ensurePdfWorker()
   const data =
     file instanceof File ? await file.arrayBuffer() : (file as ArrayBuffer)
   const doc = await pdfjsLib.getDocument({ data }).promise

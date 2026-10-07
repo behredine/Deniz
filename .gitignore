@@ -1,0 +1,21 @@
+# Private keys & credentials
+updater_keys/
+*.key
+*.pem
+
+# Dependencies and build outputs
+node_modules/
+dist/
+target/
+
+# Test output directories
+_mathtestout/
+_notetestout/
+_selectiontestout/
+test.ico
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

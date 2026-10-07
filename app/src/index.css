@@ -1,4 +1,5 @@
 @import 'tailwindcss';
+@import './styles/tokens.css';
 
 @custom-variant dark (&:where(.dark, .dark *));
 
@@ -153,8 +154,11 @@ body {
   -webkit-text-size-adjust: none;
   forced-color-adjust: none;
   transform-origin: 0 0;
-  user-select: text;
-  -webkit-user-select: text;
+  /* Only the rendered glyph spans are selectable. Making the overlay itself
+     selectable lets a drag that runs past a page edge pick up the full-page
+     box of the next page, which is how blank pages leaked into selections. */
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .pdf-text-layer span {
@@ -181,6 +185,13 @@ body {
 
 .pdf-text-layer .markedContent {
   display: contents;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.pdf-text-layer .markedContent span {
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .pdf-text-layer ::selection {

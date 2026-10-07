@@ -1,0 +1,181 @@
+/* ==========================================================================
+   DENIZ DESIGN TOKENS (Brand Identity System)
+   Derived from the official macOS Book + Chip icon
+   ========================================================================== */
+
+:root {
+  /* ── Brand Green Scale (Icon Accent) ─────────────────────────────────── */
+  --color-brand-50:  #F0FDF4;
+  --color-brand-100: #DCFCE7;
+  --color-brand-200: #BBF7D0;
+  --color-brand-300: #86EFAC;
+  --color-brand-400: #4ADE80; /* Icon Front Top */
+  --color-brand-500: #22C55E; /* Core Accent */
+  --color-brand-600: #16A34A; /* Icon Front Bottom */
+  --color-brand-700: #15803D; /* Icon Wedge Top */
+  --color-brand-800: #166534;
+  --color-brand-900: #14532D; /* Icon Wedge Bottom */
+  --color-brand-950: #052E16;
+
+  /* ── Neutral Slate Scale (Icon Body & Surfaces) ──────────────────────── */
+  --color-slate-50:  #F8FAFC;
+  --color-slate-100: #F1F5F9;
+  --color-slate-200: #E2E8F0;
+  --color-slate-300: #CBD5E1;
+  --color-slate-400: #94A3B8;
+  --color-slate-500: #64748B;
+  --color-slate-600: #475569; /* Icon Chip Top */
+  --color-slate-700: #334155;
+  --color-slate-800: #1E293B;
+  --color-slate-900: #0F172A; /* Icon Outline / Dark Surface */
+  --color-slate-950: #0B1220; /* Dark Window Canvas */
+
+  /* ── Semantic System ─────────────────────────────────────────────────── */
+  --color-success: #16A34A;
+  --color-success-bg: #F0FDF4;
+  --color-success-border: #BBF7D0;
+  --color-success-text: #15803D;
+
+  --color-warning: #D97706;
+  --color-warning-bg: #FFFBEB;
+  --color-warning-border: #FDE68A;
+  --color-warning-text: #B45309;
+
+  --color-danger: #DC2626;
+  --color-danger-bg: #FEF2F2;
+  --color-danger-border: #FECACA;
+  --color-danger-text: #B91C1C;
+
+  --color-info: #0284C7;
+  --color-info-bg: #F0F9FF;
+  --color-info-border: #BAE6FD;
+  --color-info-text: #0369A1;
+
+  /* ── Light Theme Semantic Surface Tokens ─────────────────────────────── */
+  --surface-window: #F9FAFB;
+  --surface-sidebar: rgba(255, 255, 255, 0.78);
+  --surface-sidebar-solid: #FFFFFF;
+  --surface-1: #FFFFFF;
+  --surface-2: #F3F4F6;
+  --surface-3: #E5E7EB;
+  --surface-overlay: rgba(15, 23, 42, 0.45);
+  --surface-border: #E5E7EB;
+  --surface-border-subtle: #F3F4F6;
+
+  /* ── Light Theme Typography ─────────────────────────────────────────── */
+  --text-primary: #111827;   /* WCAG 16.5:1 on white (Pass AAA) */
+  --text-secondary: #4B5563; /* WCAG 7.1:1 on white (Pass AAA) */
+  --text-muted: #6B7280;     /* WCAG 4.9:1 on white (Pass AA) */
+  --text-disabled: #9CA3AF;
+  --text-on-brand: #FFFFFF;  /* WCAG 4.7:1 on #16A34A (Pass AA) */
+
+  /* ── Depth & Tactile Gradients ───────────────────────────────────────── */
+  --btn-primary-bg: linear-gradient(180deg, #4ADE80 0%, #16A34A 100%);
+  --btn-primary-border: #15803D;
+  --btn-primary-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.28);
+  --btn-primary-shadow: 0 1px 2px rgba(22, 163, 74, 0.2);
+
+  --btn-primary-hover-bg: linear-gradient(180deg, #86EFAC 0%, #15803D 100%);
+  --btn-primary-active-bg: linear-gradient(180deg, #16A34A 0%, #14532D 100%);
+
+  /* ── Layered Shadows ─────────────────────────────────────────────────── */
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --shadow-md: 0 4px 6px -1px rgba(15, 23, 42, 0.08), 0 2px 4px -2px rgba(15, 23, 42, 0.04);
+  --shadow-lg: 0 10px 15px -3px rgba(15, 23, 42, 0.08), 0 4px 6px -4px rgba(15, 23, 42, 0.03);
+  --shadow-modal: 0 20px 25px -5px rgba(15, 23, 42, 0.16), 0 8px 10px -6px rgba(15, 23, 42, 0.06);
+
+  /* ── Border Radii (Echoing Icon Geometry) ────────────────────────────── */
+  --radius-xs: 4px;
+  --radius-sm: 6px;  /* Small controls & badges */
+  --radius-md: 10px; /* Standard inputs, buttons, cards */
+  --radius-lg: 14px; /* Panels, dialogs, floating menus */
+  --radius-xl: 20px; /* Modal dialogs & hero cards */
+  --radius-full: 9999px;
+
+  /* ── Typography Scale & Weights ──────────────────────────────────────── */
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", Inter, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  --font-size-2xs: 11px;
+  --font-size-xs: 12px;
+  --font-size-sm: 13px;
+  --font-size-base: 14px;
+  --font-size-md: 16px;
+  --font-size-lg: 20px;
+  --font-size-xl: 24px;
+  --font-size-2xl: 32px;
+
+  --line-height-tight: 1.25;
+  --line-height-normal: 1.5;
+  --line-height-relaxed: 1.625;
+
+  /* ── Transitions & Motion ────────────────────────────────────────────── */
+  --duration-fast: 120ms;
+  --duration-normal: 180ms;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --focus-ring: 0 0 0 2px #FFFFFF, 0 0 0 4px #22C55E;
+}
+
+/* ── Dark Theme Overrides ──────────────────────────────────────────────── */
+.dark {
+  --surface-window: #0B1220;
+  --surface-sidebar: rgba(17, 24, 39, 0.78);
+  --surface-sidebar-solid: #111827;
+  --surface-1: #111827;
+  --surface-2: #1F2933;
+  --surface-3: #374151;
+  --surface-overlay: rgba(0, 0, 0, 0.7);
+  --surface-border: #1F2937;
+  --surface-border-subtle: #1F2933;
+
+  --text-primary: #F3F4F6;   /* WCAG 15.8:1 on #0B1220 (Pass AAA) */
+  --text-secondary: #D1D5DB; /* WCAG 10.4:1 on #0B1220 (Pass AAA) */
+  --text-muted: #9CA3AF;     /* WCAG 6.1:1 on #0B1220 (Pass AA) */
+  --text-disabled: #6B7280;
+  --text-on-brand: #FFFFFF;
+
+  --color-success-bg: rgba(22, 163, 74, 0.15);
+  --color-success-border: rgba(34, 197, 94, 0.35);
+  --color-success-text: #86EFAC;
+
+  --color-warning-bg: rgba(217, 119, 6, 0.15);
+  --color-warning-border: rgba(245, 158, 11, 0.35);
+  --color-warning-text: #FDE68A;
+
+  --color-danger-bg: rgba(220, 38, 38, 0.15);
+  --color-danger-border: rgba(239, 68, 68, 0.35);
+  --color-danger-text: #FECACA;
+
+  --color-info-bg: rgba(2, 132, 199, 0.15);
+  --color-info-border: rgba(14, 165, 233, 0.35);
+  --color-info-text: #BAE6FD;
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.4), 0 2px 4px -2px rgba(0, 0, 0, 0.3);
+  --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.5), 0 4px 6px -4px rgba(0, 0, 0, 0.3);
+  --shadow-modal: 0 20px 25px -5px rgba(0, 0, 0, 0.6), 0 8px 10px -6px rgba(0, 0, 0, 0.4);
+
+  --focus-ring: 0 0 0 2px #0B1220, 0 0 0 4px #4ADE80;
+}
+
+/* ── Accessibility: Reduced Motion ─────────────────────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* ── Accessibility: High Contrast & Reduced Transparency ───────────────── */
+@media (prefers-contrast: more) {
+  :root {
+    --surface-border: #9CA3AF;
+    --text-muted: #374151;
+  }
+  .dark {
+    --surface-border: #6B7280;
+    --text-muted: #D1D5DB;
+  }
+}

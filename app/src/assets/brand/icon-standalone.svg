@@ -1,0 +1,125 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <!-- Gradients -->
+    <linearGradient id="book-front-grad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#4ADE80" />
+      <stop offset="100%" stop-color="#16A34A" />
+    </linearGradient>
+
+    <linearGradient id="book-back-grad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#A7F3D0" />
+      <stop offset="100%" stop-color="#4ADE80" />
+    </linearGradient>
+
+    <linearGradient id="chip-body-grad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#4B5563" />
+      <stop offset="100%" stop-color="#1F2933" />
+    </linearGradient>
+
+    <linearGradient id="letter-d-grad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#D1FAE5" />
+      <stop offset="100%" stop-color="#4ADE80" />
+    </linearGradient>
+
+    <linearGradient id="curl-wedge-grad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#15803D" />
+      <stop offset="100%" stop-color="#14532D" />
+    </linearGradient>
+
+    <linearGradient id="gloss-front-grad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.65" />
+      <stop offset="85%" stop-color="#FFFFFF" stop-opacity="0.0" />
+    </linearGradient>
+
+    <linearGradient id="gloss-chip-grad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.32" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.0" />
+    </linearGradient>
+  </defs>
+
+  <!-- Scaled and centered symbol with 97% canvas fill -->
+  <g transform="translate(6.63, 75.59) scale(0.9851)">
+    <!-- 1. Chip Pins (Chunky, behind chip body) -->
+    <g id="chip-pins" fill="url(#chip-body-grad)" stroke="#1F2933" stroke-width="66" stroke-linejoin="round" stroke-linecap="round">
+      <!-- Top Pins (2) -->
+      <rect x="520" y="42" width="76" height="130" rx="36" />
+      <rect x="730" y="42" width="76" height="130" rx="36" />
+
+      <!-- Right Pins (4) -->
+      <rect x="850" y="196" width="134" height="74" rx="36" />
+      <rect x="850" y="336" width="134" height="74" rx="36" />
+      <rect x="850" y="476" width="134" height="74" rx="36" />
+      <rect x="850" y="616" width="134" height="74" rx="36" />
+
+      <!-- Bottom Pins (2) -->
+      <rect x="520" y="714" width="76" height="130" rx="36" />
+      <rect x="730" y="714" width="76" height="130" rx="36" />
+    </g>
+
+    <!-- 2. Microchip Body -->
+    <g id="chip-body">
+      <!-- Chip Body with 66px bold outline -->
+      <rect x="380" y="136" width="510" height="614" rx="84" fill="url(#chip-body-grad)" stroke="#1F2933" stroke-width="66" stroke-linejoin="round" />
+      
+      <!-- Chip Top Rim Light -->
+      <path d="M 440 160 L 830 160" stroke="#6B7280" stroke-width="7" stroke-linecap="round" opacity="0.85" />
+
+      <!-- Chip Upper Gloss Highlight -->
+      <rect x="404" y="152" width="462" height="160" rx="60" fill="url(#gloss-chip-grad)" pointer-events="none" />
+
+      <!-- Bold Geometric Letter 'D' inside Chip -->
+      <path id="letter-D" fill="url(#letter-d-grad)" stroke="#1F2933" stroke-width="14" stroke-linejoin="round" fill-rule="evenodd" d="
+        M 560 256
+        L 680 256
+        C 788 256, 846 328, 846 443
+        C 846 558, 788 630, 680 630
+        L 560 630
+        Z
+        M 636 338
+        L 636 548
+        L 676 548
+        C 736 548, 772 506, 772 443
+        C 772 380, 736 338, 676 338
+        Z" />
+    </g>
+
+    <!-- 3. Book Back Cover (Behind Front Page, Overlapping Chip Left) -->
+    <g id="book-back-cover">
+      <rect x="42" y="270" width="340" height="530" rx="64" fill="url(#book-back-grad)" stroke="#1F2933" stroke-width="66" stroke-linejoin="round" />
+      <path d="M 96 294 L 320 294" stroke="#FFFFFF" stroke-width="6" stroke-linecap="round" opacity="0.6" />
+    </g>
+
+    <!-- 4. Page Curl Wedge / Fold (Deep green shadow wedge giving tactile dimension) -->
+    <path id="curl-wedge" fill="url(#curl-wedge-grad)" stroke="#1F2933" stroke-width="66" stroke-linejoin="round" stroke-linecap="round" d="
+      M 310 820
+      C 372 840, 448 830, 502 780
+      C 482 710, 444 670, 396 662
+      C 374 718, 342 776, 310 820
+      Z" />
+
+    <!-- 5. Book Front Page (Taller, overlapping Back Cover & Chip with turning swoosh) -->
+    <g id="book-front-page">
+      <path id="front-page-surface" fill="url(#book-front-grad)" stroke="#1F2933" stroke-width="66" stroke-linejoin="round" stroke-linecap="round" d="
+        M 126 150
+        C 126 94, 172 54, 230 54
+        L 410 54
+        C 468 54, 510 94, 510 150
+        L 510 670
+        C 510 710, 532 760, 560 804
+        C 564 812, 560 822, 550 828
+        C 518 842, 440 852, 350 820
+        C 246 784, 126 730, 126 650
+        Z" />
+
+      <!-- Front Page Soft Gloss Highlight on Upper Third -->
+      <path id="front-page-gloss" fill="url(#gloss-front-grad)" pointer-events="none" d="
+        M 148 146
+        C 148 106, 180 76, 226 76
+        L 410 76
+        C 456 76, 488 106, 488 146
+        L 488 320
+        C 416 360, 240 360, 148 310
+        Z" />
+    </g>
+  </g>
+</svg>

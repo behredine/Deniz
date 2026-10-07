@@ -66,7 +66,10 @@ export const useReader = create<ReaderState>((set, get) => ({
       `INSERT INTO study_sessions (id, document_id, started_at, duration_s) VALUES (?,?,?,0)`,
       [sessionId, doc.id, timestamp()],
     )
-    const startPage = Math.min(doc.last_page || 1, Math.max(1, pages.length))
+    const prevDoc = get().document
+    const savedPage = (prevDoc?.id === doc.id && get().currentPage > 1) ? get().currentPage : (doc.last_page || 1)
+    const startPage = Math.min(savedPage, Math.max(1, pages.length))
+    doc.last_page = startPage
     const currentSectionId = findSectionForPage(sections, startPage)
     set({
       document: doc,
@@ -99,6 +102,7 @@ export const useReader = create<ReaderState>((set, get) => ({
     void get().recordVisit()
     const doc = get().document
     if (doc) {
+      doc.last_page = clamped
       // Persist the last position to the DB without replacing the in-memory
       // document object: recreating it changes its identity and causes any
       // effect keyed on the document to re-run (e.g. re-loading the file blob).

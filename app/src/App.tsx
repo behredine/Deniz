@@ -11,18 +11,24 @@ import { ProgressPage } from './pages/Progress'
 import { NotebooksPage } from './pages/Notebooks'
 import { AudioPage } from './pages/Audio'
 import { SettingsPage } from './pages/Settings'
+import { OnboardingPage } from './pages/Onboarding'
+import { ToastContainer } from './components/layout/ToastContainer'
 import { useApp } from './stores/useApp'
 import { useReader } from './stores/useReader'
 import { useAudio } from './stores/useAudio'
 import { useAI } from './stores/useAI'
 import { useLibrary } from './stores/useLibrary'
 import { detectPlatform, setWindowFullscreen } from './lib/platform'
-
 import { ErrorBoundary } from './components/layout/ErrorBoundary'
+import { BrandIcon } from './components/ui/BrandIcon'
+import { toast } from './stores/useToast'
+import { initBackgroundUpdater } from './lib/updater'
+import { trackAppInstalled, trackAppOpened, trackFeatureUsed, trackAppError } from './lib/telemetry'
 
 export default function App() {
   const route = useApp((s) => s.route)
   const setRoute = useApp((s) => s.setRoute)
+  const ready = useApp((s) => s.ready)
 
   useEffect(() => {
     void (async () => {
@@ -32,23 +38,66 @@ export default function App() {
       await useAI.getState().loadProviders()
       await useLibrary.getState().refresh()
       await useAudio.getState().load()
+
+      // Welcome tour only on first install (spec Fix 2)
+      const firstRunCompleted = localStorage.getItem('firstRunCompleted') === 'true'
+      const existingDocs = useLibrary.getState().documents.length > 0
+      const currentVersion = '1.0.2'
+      const lastVersion = localStorage.getItem('deniz_app_version')
+
+      if (!firstRunCompleted && !existingDocs) {
+        trackAppInstalled()
+        setRoute({ name: 'onboarding' })
+      } else {
+        if (!firstRunCompleted && existingDocs) {
+          localStorage.setItem('firstRunCompleted', 'true')
+        }
+        if (lastVersion && lastVersion !== currentVersion) {
+          toast.info(`Updated to Deniz v${currentVersion}`, 'Your library and notes are up to date.')
+        }
+      }
+      localStorage.setItem('deniz_app_version', currentVersion)
+      trackAppOpened()
+
       useApp.getState().setReady(true)
+      initBackgroundUpdater()
     })()
+  }, [setRoute])
+
+  useEffect(() => {
+    const onError = (e: ErrorEvent) => {
+      trackAppError(e.error || e.message, 'uncaught_error')
+    }
+    const onUnhandledRejection = (e: PromiseRejectionEvent) => {
+      trackAppError(String(e.reason), 'unhandled_promise')
+    }
+    window.addEventListener('error', onError)
+    window.addEventListener('unhandledrejection', onUnhandledRejection)
+    return () => {
+      window.removeEventListener('error', onError)
+      window.removeEventListener('unhandledrejection', onUnhandledRejection)
+    }
   }, [])
+
+  useEffect(() => {
+    if (route.name === 'study') trackFeatureUsed('reader')
+    else if (route.name === 'notebooks') trackFeatureUsed('notebook')
+    else if (route.name === 'quizzes') trackFeatureUsed('quiz')
+    else if (route.name === 'audio') trackFeatureUsed('audio')
+    else if (route.name === 'library') trackFeatureUsed('library')
+  }, [route.name])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey
       const { document: doc } = useReader.getState()
 
-      // Ctrl/Cmd+K — toggle AI tutor side panel
-      if (mod && e.key.toLowerCase() === 'k') {
+      // Ctrl/Cmd+J or Ctrl/Cmd+Shift+K — toggle AI tutor side panel when reading
+      if ((mod && e.key.toLowerCase() === 'j') || (mod && e.shiftKey && e.key.toLowerCase() === 'k')) {
         e.preventDefault()
         if (doc) {
           const cur = useReader.getState().panelOpen
           useReader.getState().setPanel(!cur)
-        } else {
-          setRoute({ name: 'library' })
         }
         return
       }
@@ -141,18 +190,33 @@ export default function App() {
     }
   }, [setRoute])
 
+  if (!ready) {
+    return (
+      <div className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-slate-50 dark:bg-slate-950 select-none">
+        <BrandIcon variant="standalone" size={80} className="animate-pulse" />
+        <p className="mt-4 text-xs font-medium text-slate-500 dark:text-slate-400 tracking-wide">
+          Getting things ready…
+        </p>
+      </div>
+    )
+  }
+
   return (
-    <AppShell>
-      <ErrorBoundary>
-        {route.name === 'home' && <HomePage />}
-        {route.name === 'library' && <LibraryPage />}
-        {route.name === 'study' && <StudyPage key={route.documentId} documentId={route.documentId} />}
-        {route.name === 'quizzes' && <QuizzesPage documentId={route.documentId} />}
-        {route.name === 'progress' && <ProgressPage />}
-        {route.name === 'notebooks' && <NotebooksPage documentId={route.documentId} />}
-        {route.name === 'audio' && <AudioPage />}
-        {route.name === 'settings' && <SettingsPage />}
-      </ErrorBoundary>
-    </AppShell>
+    <>
+      <AppShell>
+        <ErrorBoundary>
+          {route.name === 'home' && <HomePage />}
+          {route.name === 'library' && <LibraryPage />}
+          {route.name === 'study' && <StudyPage key={route.documentId} documentId={route.documentId} />}
+          {route.name === 'quizzes' && <QuizzesPage documentId={route.documentId} />}
+          {route.name === 'progress' && <ProgressPage />}
+          {route.name === 'notebooks' && <NotebooksPage documentId={route.documentId} />}
+          {route.name === 'audio' && <AudioPage />}
+          {route.name === 'settings' && <SettingsPage />}
+          {route.name === 'onboarding' && <OnboardingPage />}
+        </ErrorBoundary>
+      </AppShell>
+      <ToastContainer />
+    </>
   )
 }

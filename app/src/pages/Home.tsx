@@ -39,10 +39,41 @@ export function HomePage() {
       <div className="space-y-5 px-6 pb-10">
         <ContinueCard doc={lastDoc} onContinue={() => lastDoc && setRoute({ name: 'study', documentId: lastDoc.id })} />
 
-        <div className="grid grid-cols-3 gap-4">
-          <StatCard icon={<Clock size={15} />} label="Today" value={formatDuration(stats.today)} tone="sky" />
-          <StatCard icon={<BookOpen size={15} />} label="Documents" value={String(documents.length)} tone="teal" />
-          <StatCard icon={<TrendingUp size={15} />} label="Questions asked" value={String(stats.questions)} tone="emerald" />
+        {/* Unified minimal study metrics bar */}
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200/80 bg-white/70 px-5 py-3 shadow-xs dark:border-slate-800/80 dark:bg-slate-900/60 backdrop-blur-md">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
+              <Clock size={14} />
+            </div>
+            <div className="flex items-baseline gap-1.5">
+              <span className="text-sm font-bold text-slate-900 dark:text-slate-100">{formatDuration(stats.today)}</span>
+              <span className="text-xs text-slate-400">studied today</span>
+            </div>
+          </div>
+
+          <div className="hidden sm:block h-4 w-px bg-slate-200 dark:bg-slate-800" />
+
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
+              <BookOpen size={14} />
+            </div>
+            <div className="flex items-baseline gap-1.5">
+              <span className="text-sm font-bold text-slate-900 dark:text-slate-100">{documents.length}</span>
+              <span className="text-xs text-slate-400">{documents.length === 1 ? 'document' : 'documents'}</span>
+            </div>
+          </div>
+
+          <div className="hidden sm:block h-4 w-px bg-slate-200 dark:bg-slate-800" />
+
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
+              <TrendingUp size={14} />
+            </div>
+            <div className="flex items-baseline gap-1.5">
+              <span className="text-sm font-bold text-slate-900 dark:text-slate-100">{stats.questions}</span>
+              <span className="text-xs text-slate-400">{stats.questions === 1 ? 'question' : 'questions'} answered</span>
+            </div>
+          </div>
         </div>
 
         <Card>
@@ -104,13 +135,13 @@ export function HomePage() {
 function ContinueCard({ doc, onContinue }: { doc?: Document; onContinue: () => void }) {
   if (!doc) return null
   return (
-    <Card>
+    <Card className="border-emerald-500/20 bg-gradient-to-r from-emerald-500/5 via-transparent to-transparent">
       <CardBody className="relative flex items-center justify-between py-6">
         <div className="space-y-1">
-          <div className="text-[11px] font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400">Continue studying</div>
+          <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">Continue studying</div>
           <h2 className="text-base font-semibold">{doc.title}</h2>
           <div className="flex items-center gap-3 text-xs text-slate-400">
-            <span>Page {doc.last_page + 1}</span>
+            <span>Page {Math.max(1, doc.last_page)}</span>
             <Progress value={doc.completion} className="w-28" />
             <span>{Math.round(doc.completion * 100)}%</span>
           </div>
@@ -125,25 +156,6 @@ function ContinueCard({ doc, onContinue }: { doc?: Document; onContinue: () => v
   )
 }
 
-function StatCard({ icon, label, value, tone }: { icon: React.ReactNode; label: string; value: string; tone: string }) {
-  const tones: Record<string, string> = {
-    indigo: 'bg-blue-50 text-blue-600 dark:bg-blue-500/10 dark:text-blue-400',
-    sky: 'bg-blue-50 text-blue-600 dark:bg-blue-500/10 dark:text-blue-400',
-    teal: 'bg-blue-50 text-blue-600 dark:bg-blue-500/10 dark:text-blue-400',
-    emerald: 'bg-blue-50 text-blue-600 dark:bg-blue-500/10 dark:text-blue-400',
-  }
-  return (
-    <Card>
-      <CardBody className="flex items-center gap-3">
-        <div className={`flex h-8 w-8 items-center justify-center rounded-lg ${tones[tone]}`}>{icon}</div>
-        <div>
-          <div className="text-sm font-semibold">{value}</div>
-          <div className="text-[11px] text-slate-400">{label}</div>
-        </div>
-      </CardBody>
-    </Card>
-  )
-}
 
 function useWeakConcepts() {
   const [weak, setWeak] = useState<

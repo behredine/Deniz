@@ -304,5 +304,7 @@ ALTER TABLE page_visits ADD COLUMN check_config TEXT;
 PRAGMA user_version = 1;
 "#;
 
-// Future migrations append here:
-// pub const MIGRATION_002: &str = r#" ... "#;
+pub const MIGRATION_002: &str = r#"
+ALTER TABLE ai_providers ADD COLUMN model TEXT;
+PRAGMA user_version = 2;
+"#;

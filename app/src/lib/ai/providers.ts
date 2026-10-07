@@ -53,13 +53,14 @@ const GOOGLE_URL = 'https://generativelanguage.googleapis.com/v1beta'
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1'
 const GROQ_URL = 'https://api.groq.com/openai/v1'
 
-// gemini-3-flash-preview and gemini-2.5-flash-lite deliver instantaneous (<1s)
-// response times with generous free quotas, preventing 429 quota exhaustion.
-const GOOGLE_MODEL = 'gemini-3-flash-preview'
+// gemini-2.5-flash-lite and gemini-3.1-flash-lite-preview deliver instantaneous (<1.5s)
+// response times with generous 1500 RPD free quotas, preventing 429 quota exhaustion.
+const GOOGLE_MODEL = 'gemini-2.5-flash-lite'
 const GOOGLE_FALLBACK_MODELS = [
-  'gemini-3-flash-preview',
   'gemini-2.5-flash-lite',
   'gemini-3.1-flash-lite-preview',
+  'gemini-3.8-flash',
+  'gemini-flash-latest',
 ]
 
 function baseUrl(kind: AIProviderKind, custom?: string): string {
@@ -396,32 +397,55 @@ export async function createProvider(p: AIProvider): Promise<ProviderClient> {
         if (system) body.systemInstruction = { parts: [{ text: system }] }
 
         let lastError = ''
-        for (const model of googleModelChain(opts.model)) {
-          const res = await networkFetch(`${base}/models/${model}:generateContent`, {
-            method: 'POST',
-            headers: headers(),
-            body: JSON.stringify(body),
-          }, opts.timeoutMs)
-          if (res.ok) {
-            const json = (await res.json()) as {
-              candidates?: { content?: { parts?: { text?: string }[] } }[]
-              usageMetadata?: { promptTokenCount: number; candidatesTokenCount: number }
+        const perAttemptTimeout = opts.timeoutMs ?? 18000
+        const chain = googleModelChain(opts.model)
+
+        for (const model of chain) {
+          try {
+            const res = await networkFetch(`${base}/models/${model}:generateContent`, {
+              method: 'POST',
+              headers: headers(),
+              body: JSON.stringify(body),
+            }, perAttemptTimeout)
+            if (res.ok) {
+              const json = (await res.json()) as {
+                candidates?: { content?: { parts?: { text?: string }[] } }[]
+                usageMetadata?: { promptTokenCount: number; candidatesTokenCount: number }
+              }
+              const text = json.candidates?.[0]?.content?.parts?.map((c) => c.text ?? '').join('') ?? ''
+              if (opts.onDelta && text) {
+                opts.onDelta(text)
+              }
+              return {
+                text,
+                model,
+                provider: p.kind,
+                tokensIn: json.usageMetadata?.promptTokenCount ?? countTokens(messages.map((m) => m.content).join(' ')),
+                tokensOut: json.usageMetadata?.candidatesTokenCount ?? countTokens(text),
+                cached: false,
+                latencyMs: Date.now() - started,
+              }
             }
-            const text = json.candidates?.[0]?.content?.parts?.map((c) => c.text ?? '').join('') ?? ''
-            return {
-              text,
-              model,
-              provider: p.kind,
-              tokensIn: json.usageMetadata?.promptTokenCount ?? countTokens(messages.map((m) => m.content).join(' ')),
-              tokensOut: json.usageMetadata?.candidatesTokenCount ?? countTokens(text),
-              cached: false,
-              latencyMs: Date.now() - started,
+
+            lastError = await responseError(res)
+
+            // Mark model health on quota exhaustion or retirement
+            if (res.status === 429 || lastError.toLowerCase().includes('quota') || lastError.toLowerCase().includes('resource_exhausted')) {
+              markModelExhausted(model, `Quota completed (HTTP ${res.status}): ${lastError}`)
+            } else if (res.status === 404 || lastError.toLowerCase().includes('no longer available') || lastError.toLowerCase().includes('deprecated')) {
+              markModelExhausted(model, `Model retired: ${lastError}`, 24 * 60 * 60 * 1000)
             }
+
+            if (!isRetryableGoogleStatus(res.status, lastError)) {
+              break
+            }
+            console.warn(`[AI Failover] Google model ${model} unavailable (${res.status}: ${lastError}). Seamlessly switching to next model in chain...`)
+          } catch (fetchErr) {
+            lastError = fetchErr instanceof Error ? fetchErr.message : String(fetchErr)
+            console.warn(`[AI Failover] Request to model ${model} failed (${lastError}). Seamlessly trying next model in chain...`)
           }
-          lastError = await responseError(res)
-          if (!isRetryableGoogleStatus(res.status, lastError)) break
         }
-        throw new Error(lastError || 'Gemini request failed')
+        throw new Error(lastError || 'All Gemini models in fallback chain were unavailable')
       }
 
 
@@ -436,16 +460,17 @@ export async function createProvider(p: AIProvider): Promise<ProviderClient> {
         )
       }
       if (isDefaultAIProvider(p)) {
-        if (!opts.model || opts.model === 'auto' || opts.model === 'gpt-4o-mini' || opts.model.includes('gemini-2.5') || opts.model.includes('gemini-3.8')) {
+        if (!opts.model || opts.model === 'auto' || opts.model === 'gpt-4o-mini') {
           initialModel = GOOGLE_MODEL
         }
-      } else if (!p.model && (initialModel.includes('gemini-2.5-flash') || initialModel.includes('gemini-3.8-flash'))) {
-        initialModel = initialModel.replace(/gemini-(2\.5|3\.8)-flash/, GOOGLE_MODEL)
       }
 
-      const candidateModels = isDefaultAIProvider(p)
-        ? [initialModel, 'gemini-3-flash-preview', 'gemini-2.5-flash-lite', 'deniz-study']
+      const rawCandidates = isDefaultAIProvider(p)
+        ? [initialModel, 'gemini-2.5-flash-lite', 'gemini-3.1-flash-lite-preview', 'gemini-3.8-flash', 'deniz-study']
         : [initialModel]
+      const healthyCandidates = rawCandidates.filter((m) => isModelHealthy(m))
+      const exhaustedCandidates = rawCandidates.filter((m) => !isModelHealthy(m))
+      const candidateModels = healthyCandidates.length > 0 ? [...healthyCandidates, ...exhaustedCandidates] : rawCandidates
 
       // Grammar-constrained output against Ollama must go through the native
       // `/api/chat` route. Probe once and short-circuit the unreliable `/v1`
@@ -456,6 +481,8 @@ export async function createProvider(p: AIProvider): Promise<ProviderClient> {
 
       let lastError = ''
       let usedOllamaFormat = false
+      const perAttemptTimeout = opts.timeoutMs ?? (isLocalProvider(p) ? 60000 : 18000)
+
       for (const model of candidateModels) {
         const body: Record<string, unknown> = {
           model,
@@ -483,7 +510,7 @@ export async function createProvider(p: AIProvider): Promise<ProviderClient> {
               headers: headers(),
               body: JSON.stringify(body),
             },
-            opts.timeoutMs,
+            perAttemptTimeout,
           )
         try {
           const res = await request()
@@ -522,6 +549,14 @@ export async function createProvider(p: AIProvider): Promise<ProviderClient> {
             }
           }
           lastError = await responseError(res)
+
+          // Mark model health on quota exhaustion or error
+          if (res.status === 429 || lastError.toLowerCase().includes('quota') || lastError.toLowerCase().includes('rate_limit') || lastError.toLowerCase().includes('resource_exhausted')) {
+            markModelExhausted(model, `Quota completed (HTTP ${res.status}): ${lastError}`)
+          } else if (res.status === 404 || lastError.toLowerCase().includes('no longer available') || lastError.toLowerCase().includes('deprecated')) {
+            markModelExhausted(model, `Model retired: ${lastError}`, 24 * 60 * 60 * 1000)
+          }
+
           // Ollama's OpenAI-compatible endpoint rejects
           // `response_format.json_schema` with a 400, and — verified against
           // Ollama 0.35.1 — silently IGNORES a top-level `format` field on
@@ -539,8 +574,10 @@ export async function createProvider(p: AIProvider): Promise<ProviderClient> {
           if (res.status === 400 && !lastError.includes('not supported') && !lastError.includes('is no longer available')) {
             break
           }
+          console.warn(`[AI Failover] Model ${model} returned ${res.status} (${lastError}). Seamlessly trying next candidate...`)
         } catch (fetchErr) {
           lastError = fetchErr instanceof Error ? fetchErr.message : String(fetchErr)
+          console.warn(`[AI Failover] Request to model ${model} failed (${lastError}). Seamlessly trying next candidate...`)
         }
       }
       throw new Error(lastError || 'Default AI request failed')
@@ -575,6 +612,32 @@ function openAIModelFor(kind: AIProviderKind): string {
 
 // Accepts "gemini-3.5-flash", "models/gemini-3.5-flash" or a bare id and
 // returns the id the generateContent URL expects.
+interface ModelHealth {
+  exhaustedUntil: number
+  reason: string
+}
+const modelHealthMap = new Map<string, ModelHealth>()
+
+export function markModelExhausted(model: string, reason = 'Quota completed', durationMs = 30 * 60 * 1000): void {
+  const normalized = normalizeGoogleModel(model) || model.trim()
+  modelHealthMap.set(normalized, {
+    exhaustedUntil: Date.now() + durationMs,
+    reason,
+  })
+  console.warn(`[AI Failover] Marked model "${normalized}" as temporarily unavailable (${reason}). Active failover enabled for ${Math.round(durationMs / 60000)} minutes.`)
+}
+
+export function isModelHealthy(model: string): boolean {
+  const normalized = normalizeGoogleModel(model) || model.trim()
+  const health = modelHealthMap.get(normalized)
+  if (!health) return true
+  if (Date.now() > health.exhaustedUntil) {
+    modelHealthMap.delete(normalized)
+    return true
+  }
+  return false
+}
+
 function normalizeGoogleModel(model: string): string {
   const stripped = model.trim().replace(/^models\//, '')
   if (
@@ -589,26 +652,38 @@ function normalizeGoogleModel(model: string): string {
   return stripped || GOOGLE_MODEL
 }
 
-// Model ids to try, in order, starting with whatever the caller asked for.
+// Model ids to try, in order, prioritizing verified healthy models over quota-exhausted models.
 function googleModelChain(model: string): string[] {
   const primary = normalizeGoogleModel(model) || GOOGLE_MODEL
-  return [primary, ...GOOGLE_FALLBACK_MODELS.filter((m) => m !== primary)]
+  const allCandidates = [primary, ...GOOGLE_FALLBACK_MODELS.filter((m) => m !== primary)]
+  const unique = Array.from(new Set(allCandidates))
+  const healthy = unique.filter((m) => isModelHealthy(m))
+  const exhausted = unique.filter((m) => !isModelHealthy(m))
+  return healthy.length > 0 ? [...healthy, ...exhausted] : unique
 }
 
 // Google returns 404 once a model is retired, 429 when the per-model free-tier
-// quota is spent, and 503 under load. All three are worth a retry on a
-// different model; 400/401/403 mean the request or the key is wrong.
+// quota is spent, and 500/502/503/504 under load. All are worth an immediate retry on a
+// different model in the fallback chain.
 function isRetryableGoogleStatus(status: number, message?: string): boolean {
-  if (status === 404 || status === 429 || status === 500 || status === 503) return true
-  if (
-    status === 400 &&
-    message &&
-    (message.includes('no longer available') ||
-      message.includes('not supported') ||
-      message.includes('deprecated') ||
-      message.includes('gemini-2.5-flash'))
-  ) {
-    return true
+  if (status === 404 || status === 429 || status === 500 || status === 502 || status === 503 || status === 504) return true
+  if (message) {
+    const lower = message.toLowerCase()
+    if (
+      lower.includes('quota') ||
+      lower.includes('resource_exhausted') ||
+      lower.includes('rate limit') ||
+      lower.includes('rate-limit') ||
+      lower.includes('too many requests') ||
+      lower.includes('no longer available') ||
+      lower.includes('not supported') ||
+      lower.includes('deprecated') ||
+      lower.includes('overloaded') ||
+      lower.includes('timed out') ||
+      lower.includes('timeout')
+    ) {
+      return true
+    }
   }
   return false
 }
@@ -690,6 +765,30 @@ export const MODEL_REGISTRY: ModelCapability[] = [
     quality: 4,
     speed: 5,
     capabilities: ['chat', 'structured'],
+  },
+  {
+    id: 'google-flash-lite-3-1',
+    model: 'gemini-3.1-flash-lite-preview',
+    provider: 'google',
+    context_window: 1000000,
+    max_output: 65536,
+    cost_per_mtok_in: 0.1,
+    cost_per_mtok_out: 0.4,
+    quality: 4,
+    speed: 5,
+    capabilities: ['chat', 'structured'],
+  },
+  {
+    id: 'google-flash-3-8',
+    model: 'gemini-3.8-flash',
+    provider: 'google',
+    context_window: 1000000,
+    max_output: 65536,
+    cost_per_mtok_in: 0.3,
+    cost_per_mtok_out: 1.2,
+    quality: 5,
+    speed: 4,
+    capabilities: ['chat', 'reasoning', 'structured'],
   },
   {
     id: 'openrouter-gpt4omini',

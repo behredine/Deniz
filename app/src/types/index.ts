@@ -248,6 +248,7 @@ export interface AppSettings {
   audio_shuffle: boolean
   audio_repeat: 'off' | 'all' | 'one'
   keymap: Record<string, string>
+  telemetry_enabled: boolean
 }
 
 export type AIOperation =

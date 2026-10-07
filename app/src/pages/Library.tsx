@@ -31,7 +31,12 @@ export function LibraryPage() {
 
   const onFiles = async (files: FileList | null) => {
     if (!files || files.length === 0) return
-    await importFiles(files)
+    try {
+      await importFiles(files)
+      await refresh()
+    } catch (err) {
+      console.error('Failed to import files:', err)
+    }
   }
 
   return (
@@ -47,7 +52,11 @@ export function LibraryPage() {
               multiple
               accept=".pdf,.epub,.docx,.pptx,.txt"
               className="hidden"
-              onChange={(e) => onFiles(e.target.files)}
+              onChange={(e) => {
+                const files = e.target.files
+                e.target.value = ''
+                void onFiles(files)
+              }}
             />
             <Button onClick={() => fileInput.current?.click()}>
               <Plus size={14} /> Add document
@@ -115,8 +124,8 @@ export function LibraryPage() {
 
         {documents.length === 0 && (
           <div className="flex flex-col items-center gap-4 py-24 text-center">
-            <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-sky-500/15 to-teal-500/15 text-3xl">
-              <Upload size={26} className="text-sky-600 dark:text-sky-400" />
+            <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-emerald-500/15 to-emerald-700/15 text-3xl">
+              <Upload size={26} className="text-emerald-600 dark:text-emerald-400" />
             </div>
             <div>
               <h3 className="text-sm font-semibold">Add documents to start learning</h3>
@@ -137,19 +146,23 @@ export function LibraryPage() {
 
 function ImportTasks() {
   const tasks = useLibrary((s) => s.tasks)
-  const list = Object.values(tasks).filter((t) => t.progress < 1 && !t.error)
+  const list = Object.values(tasks).filter((t) => t.progress < 1 || t.error)
   if (list.length === 0) return null
   return (
     <div className="mb-5 space-y-2">
       {list.map((t) => (
-        <Card key={t.id}>
+        <Card key={t.id} className={t.error ? 'border-rose-300 dark:border-rose-900 bg-rose-50/20' : ''}>
           <CardBody className="flex items-center gap-3 py-3">
-            <div className="text-xs text-slate-400">{t.name}</div>
-            <Progress
-              value={t.progress}
-              className="w-40"
-            />
-            <div className="text-[11px] text-slate-400">{t.stage}</div>
+            <div className="text-xs font-medium text-slate-700 dark:text-slate-200">{t.name}</div>
+            {!t.error && (
+              <Progress
+                value={t.progress}
+                className="w-40"
+              />
+            )}
+            <div className={`text-[11px] ${t.error ? 'text-rose-500 font-medium' : 'text-slate-400'}`}>
+              {t.error || t.stage}
+            </div>
           </CardBody>
         </Card>
       ))}

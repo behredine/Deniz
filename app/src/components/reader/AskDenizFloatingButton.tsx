@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
-import { WaterWaveMark } from '../ui/WaterWaveMark'
+import { BrandIcon } from '../ui/BrandIcon'
 import { Sparkles } from 'lucide-react'
+import { collectSelectionText } from './selection'
 
 interface FloatingPos {
   x: number
@@ -27,7 +28,12 @@ export function AskDenizFloatingButton({
         return
       }
 
-      const text = sel.toString().trim()
+      // Prefer the reader's span-aware extraction so a drag across a page
+      // boundary does not pick up blank page boxes. Fall back to the raw
+      // selection for selections made outside the PDF text layer.
+      const root = containerRef?.current ?? null
+      const layered = collectSelectionText(sel, root)
+      const text = layered || sel.toString().trim()
       if (text.length < 2) {
         setPos(null)
         return
@@ -138,11 +144,11 @@ export function AskDenizFloatingButton({
         title="Ask Deniz about this selection"
         aria-label="Ask Deniz about this selection"
       >
-        <div className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-teal-500/20 text-teal-300 group-hover:scale-110 transition-transform">
-          <WaterWaveMark size={12} />
+        <div className="flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full bg-emerald-500/20 text-emerald-300 group-hover:scale-110 transition-transform">
+          <BrandIcon variant="small" size={13} />
         </div>
         <span className="font-semibold tracking-tight text-white dark:text-slate-100">Ask Deniz</span>
-        <Sparkles size={11} className="text-teal-400 group-hover:rotate-12 transition-transform" />
+        <Sparkles size={11} className="text-emerald-400 group-hover:rotate-12 transition-transform" />
       </button>
     </div>
   )

@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <g transform="translate(6.63, 75.59) scale(0.9851)">
+    <g id="chip-pins" fill="currentColor" stroke="none">
+      <rect x="520" y="42" width="76" height="130" rx="36" />
+      <rect x="730" y="42" width="76" height="130" rx="36" />
+      <rect x="850" y="196" width="134" height="74" rx="36" />
+      <rect x="850" y="336" width="134" height="74" rx="36" />
+      <rect x="850" y="476" width="134" height="74" rx="36" />
+      <rect x="850" y="616" width="134" height="74" rx="36" />
+      <rect x="520" y="714" width="76" height="130" rx="36" />
+      <rect x="730" y="714" width="76" height="130" rx="36" />
+    </g>
+    <rect x="380" y="136" width="510" height="614" rx="84" fill="currentColor" />
+    <path id="letter-D" fill="#FFFFFF" fill-rule="evenodd" d="
+      M 560 256 L 680 256 C 788 256, 846 328, 846 443 C 846 558, 788 630, 680 630 L 560 630 Z
+      M 636 338 L 636 548 L 676 548 C 736 548, 772 506, 772 443 C 772 380, 736 338, 676 338 Z" />
+    <rect x="42" y="270" width="340" height="530" rx="64" fill="currentColor" />
+    <path id="front-page" fill="currentColor" stroke="#FFFFFF" stroke-width="24" stroke-linejoin="round" d="
+      M 126 150 C 126 94, 172 54, 230 54 L 410 54 C 468 54, 510 94, 510 150 L 510 670
+      C 510 710, 532 760, 560 804 C 564 812, 560 822, 550 828 C 518 842, 440 852, 350 820
+      C 246 784, 126 730, 126 650 Z" />
+  </g>
+</svg>

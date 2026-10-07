@@ -36,9 +36,9 @@ const OPERATION_TIERS: Record<AIOperation, TierSpec> = {
 }
 
 const TIER_MODEL_PREFERENCE: Record<'fast' | 'medium' | 'high', string[]> = {
-  fast: ['gpt-4o-mini', 'claude-haiku-4-5', 'gemini-3.8-flash', 'llama-3.3-70b-versatile'],
-  medium: ['gpt-4o-mini', 'claude-haiku-4-5', 'gemini-3.8-flash', 'claude-sonnet-4-5'],
-  high: ['claude-sonnet-4-5', 'gpt-4o', 'gemini-3.8-flash'],
+  fast: ['gemini-2.5-flash-lite', 'gemini-3.1-flash-lite-preview', 'gpt-4o-mini', 'claude-haiku-4-5', 'llama-3.3-70b-versatile'],
+  medium: ['gemini-2.5-flash-lite', 'gemini-3.1-flash-lite-preview', 'gemini-3.8-flash', 'gpt-4o-mini', 'claude-haiku-4-5'],
+  high: ['gemini-3.8-flash', 'gemini-3.1-flash-lite-preview', 'gemini-2.5-flash-lite', 'claude-sonnet-4-5', 'gpt-4o'],
 }
 
 export function pickModel(op: AIOperation, providerKind: AIProviderKind, override?: string): RoutingDecision {
@@ -49,7 +49,7 @@ export function pickModel(op: AIOperation, providerKind: AIProviderKind, overrid
   })
   return {
     providerKind,
-    model: modelId ?? MODEL_REGISTRY.find((r) => r.provider === providerKind)?.model ?? (providerKind === 'custom' ? 'gemini-3.8-flash' : 'gpt-4o-mini'),
+    model: modelId ?? MODEL_REGISTRY.find((r) => r.provider === providerKind)?.model ?? (providerKind === 'custom' ? 'gemini-2.5-flash-lite' : 'gpt-4o-mini'),
     tier: spec.tier,
     maxChunks: spec.maxChunks,
     maxContextChars: spec.maxContextChars,

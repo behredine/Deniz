@@ -1,7 +1,7 @@
 import React, { useState } from 'react'
 import { Check, Copy } from 'lucide-react'
 import clsx from 'clsx'
-import katex from 'katex'
+import { looksLikeMath, renderMathHtml, segmentBareLatex } from '../../lib/mathTex'
 
 interface FormattedMessageProps {
   content: string
@@ -48,18 +48,7 @@ export function MathView({
   display?: boolean
   className?: string
 }) {
-  const html = React.useMemo(() => {
-    try {
-      return katex.renderToString(math.trim(), {
-        displayMode: display,
-        throwOnError: false,
-        strict: false,
-      })
-    } catch (e) {
-      console.warn('KaTeX render error:', e)
-      return null
-    }
-  }, [math, display])
+  const html = React.useMemo(() => renderMathHtml(math, display), [math, display])
 
   if (!html) {
     return (
@@ -89,14 +78,12 @@ export function MathView({
   )
 }
 
-function parseBlocks(markdown: string): BlockToken[] {
+function parseBlocksCore(markdown: string): BlockToken[] {
   const lines = markdown.replace(/\r\n/g, '\n').split('\n')
   const blocks: BlockToken[] = []
   let inCodeBlock = false
   let codeLang = ''
   let codeLines: string[] = []
-  let inMathBlock = false
-  let mathLines: string[] = []
   let currentList: { type: 'ul'; items: string[] } | { type: 'ol'; items: { num: string; text: string }[] } | null = null
 
   function flushList() {
@@ -132,44 +119,6 @@ function parseBlocks(markdown: string): BlockToken[] {
 
     if (inCodeBlock) {
       codeLines.push(line)
-      continue
-    }
-
-    // Display math multiline delimiter: $$ or \[
-    if (trimmed === '$$' || trimmed === '\\[') {
-      flushList()
-      if (inMathBlock) {
-        inMathBlock = false
-        blocks.push({ type: 'math', math: mathLines.join('\n').trim() })
-        mathLines = []
-      } else {
-        inMathBlock = true
-        mathLines = []
-      }
-      continue
-    }
-
-    if (inMathBlock) {
-      if (trimmed === '$$' || trimmed === '\\]') {
-        inMathBlock = false
-        blocks.push({ type: 'math', math: mathLines.join('\n').trim() })
-        mathLines = []
-      } else {
-        mathLines.push(line)
-      }
-      continue
-    }
-
-    // Standalone single-line display math: $$...$$ or \[...\]
-    if (
-      (trimmed.startsWith('$$') && trimmed.endsWith('$$') && trimmed.length >= 4) ||
-      (trimmed.startsWith('\\[') && trimmed.endsWith('\\]') && trimmed.length >= 4)
-    ) {
-      flushList()
-      const mathContent = trimmed.startsWith('$$')
-        ? trimmed.slice(2, -2).trim()
-        : trimmed.slice(2, -2).trim()
-      blocks.push({ type: 'math', math: mathContent })
       continue
     }
 
@@ -235,77 +184,71 @@ function parseBlocks(markdown: string): BlockToken[] {
     blocks.push({ type: 'paragraph', text: trimmed })
   }
 
-  // Flush remaining math block if unclosed
-  if (inMathBlock && mathLines.length > 0) {
-    blocks.push({ type: 'math', math: mathLines.join('\n').trim() })
-  }
-
   flushList()
   return blocks
 }
 
-function cleanMath(m: string): string {
-  return m.replace(/\*\*/g, '').replace(/__/g, '').trim()
-}
+const DISPLAY_SLOT = (i: number) => `@@DENIZ_DISPLAY_${i}@@`
 
-// Check whether content inside single dollar signs $...$ is genuine mathematical notation
-// rather than currency or accidental prose matching
-function isLikelyMath(text: string): boolean {
-  const trimmed = cleanMath(text)
-  if (!trimmed) return false
-  // Contains LaTeX backslash command (e.g. \frac, \sqrt, \alpha, \sum)
-  if (/\\([a-zA-Z]+|[{}])/.test(trimmed)) return true
-  // Contains common math operators / symbols: =, +, -, ^, _, *, /, <, >, \pm, etc.
-  if (/[\^_{}=+*<>/~|]/.test(trimmed)) return true
-  // Contains parentheses/brackets with variables (e.g. f(x), P(A|B), [0, 1])
-  if (/[([{][^()[\]{}]+[)\]}]/.test(trimmed)) return true
-  // Variables or comma-separated lists of variables (e.g. $Q, K, V$ or $x, y$)
-  if (/^[a-zA-Z0-9., ]+$/.test(trimmed)) {
-    // If it's pure numbers, it's likely currency (e.g. $100 or $5.50)
-    if (/^\d+(\.\d+)?$/.test(trimmed)) return false
-    return true
+// Display math is lifted out before block parsing so a single tested code path
+// owns every delimiter form, including a `$$` opener on its own line that is
+// closed by `\end{aligned}$$` several lines later.
+function parseBlocks(markdown: string): BlockToken[] {
+  const displayMath: string[] = []
+  const stripped = segmentBareLatex(markdown.replace(/\r\n/g, '\n'))
+    .map((seg) => {
+      if (seg.type === 'math') {
+        // Display math becomes its own block; inline math is re-emitted as
+        // $...$ so parseInline renders it once the blocks are split.
+        if (seg.display) {
+          displayMath.push(seg.value)
+          return `\n\n${DISPLAY_SLOT(displayMath.length - 1)}\n\n`
+        }
+        return '$' + seg.value.trim() + '$'
+      }
+      return seg.value
+    })
+    .join('')
+
+  const blocks = parseBlocksCore(stripped)
+  const out: BlockToken[] = []
+  for (const block of blocks) {
+    if (block.type === 'paragraph' || block.type === 'blockquote') {
+      const m = block.text.match(/^@@DENIZ_DISPLAY_(\d+)@@$/)
+      if (m) {
+        out.push({ type: 'math', math: displayMath[Number(m[1])] })
+        continue
+      }
+    }
+    out.push(block)
   }
-  // If it has multiple normal English words without math symbols, reject as prose
-  if (/\b(and|or|the|is|are|with|for|to|in|of)\b/i.test(trimmed)) {
-    return false
-  }
-  return true
+  return out
 }
 
 function parseInline(text: string): InlineToken[] {
-  // Regex to match inline tokens in priority order:
-  // 1: $$display math$$
-  // 2: \[display math\]
-  // 3: \(inline math\)
-  // 4: $inline math$
-  // 5: `code`
-  // 6: ***bolditalic*** or ___bolditalic___
-  // 7: **bold** or __bold__
-  // 8: *italic* or _italic_
-  // 9: [link](url)
-  const regex =
-    /(\$\$[^$]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$(?!\s)([^$\n]+?)(?<!\s)\$|`[^`]+`|\*\*\*[^*\n]+?\*\*\*|___[^_\n]+?___|\*\*[^*\n]+?\*\*|__[^_\n]+?__|\*[^*\n]+?\*|_[^_\n]+?_|\[([^\]]+)\]\(([^)]+)\))/g
-
   const tokens: InlineToken[] = []
+  // Math has already been resolved by parseBlocks: display math became its own
+  // block and inline math survives here as $...$, \(...\) or \[...\]. Only
+  // inline math and the usual emphasis/code/link tokens are matched now.
+  const regex =
+    /(\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\]|\$([^$\n]+?)\$|`[^`]+`|\*\*\*[^*\n]+?\*\*\*|___[^_\n]+?___|\*\*[^*\n]+?\*\*|__[^_\n]+?__|\*[^*\n]+?\*|_[^_\n]+?_|\[([^\]]+)\]\(([^)]+)\))/g
+
   let lastIdx = 0
   let match: RegExpExecArray | null
-
   while ((match = regex.exec(text)) !== null) {
     if (match.index > lastIdx) {
       tokens.push({ type: 'text', content: text.slice(lastIdx, match.index) })
     }
     const raw = match[0]
 
-    if (raw.startsWith('$$') && raw.endsWith('$$') && raw.length >= 4) {
-      tokens.push({ type: 'math', math: cleanMath(raw.slice(2, -2)), display: true })
+    if (raw.startsWith('\\(') && raw.endsWith('\\)')) {
+      tokens.push({ type: 'math', math: raw.slice(2, -2), display: false })
     } else if (raw.startsWith('\\[') && raw.endsWith('\\]')) {
-      tokens.push({ type: 'math', math: cleanMath(raw.slice(2, -2)), display: true })
-    } else if (raw.startsWith('\\(') && raw.endsWith('\\)')) {
-      tokens.push({ type: 'math', math: cleanMath(raw.slice(2, -2)), display: false })
+      tokens.push({ type: 'math', math: raw.slice(2, -2), display: true })
     } else if (raw.startsWith('$') && raw.endsWith('$') && raw.length >= 2) {
       const inner = raw.slice(1, -1).trim()
-      if (isLikelyMath(inner)) {
-        tokens.push({ type: 'math', math: cleanMath(inner), display: false })
+      if (looksLikeMath(inner)) {
+        tokens.push({ type: 'math', math: inner, display: false })
       } else {
         tokens.push({ type: 'text', content: raw })
       }
@@ -389,6 +332,81 @@ function InlineRenderer({ text, depth = 0 }: { text: string; depth?: number }) {
   )
 }
 
+function parseCalloutType(text: string): {
+  type: 'definition' | 'theorem' | 'example' | 'intuition' | 'warning' | 'quiz' | 'takeaway' | 'default'
+  title: string
+  body: string
+} {
+  const lower = text.toLowerCase()
+  if (lower.startsWith('**definition:**') || lower.startsWith('**key concept:**') || lower.startsWith('**concept:**')) {
+    return {
+      type: 'definition',
+      title: 'KEY DEFINITION',
+      body: text.replace(/^\*\*(definition|key concept|concept):\*\*\s*/i, ''),
+    }
+  }
+  if (lower.startsWith('**theorem:**') || lower.startsWith('**principle:**') || lower.startsWith('**law:**') || lower.startsWith('**rule:**')) {
+    return {
+      type: 'theorem',
+      title: 'CORE THEOREM & PRINCIPLE',
+      body: text.replace(/^\*\*(theorem|principle|law|rule):\*\*\s*/i, ''),
+    }
+  }
+  if (lower.startsWith('**worked example:**') || lower.startsWith('**example:**') || lower.startsWith('**derivation:**') || lower.startsWith('**walkthrough:**')) {
+    return {
+      type: 'example',
+      title: 'WORKED DEMONSTRATION & EXAMPLE',
+      body: text.replace(/^\*\*(worked example|example|derivation|walkthrough):\*\*\s*/i, ''),
+    }
+  }
+  if (lower.startsWith('**intuition:**') || lower.startsWith('**mental model:**') || lower.startsWith('**analogy:**') || lower.startsWith('**insight:**')) {
+    return {
+      type: 'intuition',
+      title: 'CONCEPTUAL INTUITION & MENTAL MODEL',
+      body: text.replace(/^\*\*(intuition|mental model|analogy|insight):\*\*\s*/i, ''),
+    }
+  }
+  if (
+    lower.startsWith('**warning:**') ||
+    lower.startsWith('**pitfall:**') ||
+    lower.startsWith('**common mistake:**') ||
+    lower.startsWith('**misconception:**') ||
+    lower.startsWith('**caution:**')
+  ) {
+    return {
+      type: 'warning',
+      title: 'COMMON MISCONCEPTION / WATCH OUT',
+      body: text.replace(/^\*\*(warning|pitfall|common mistake|misconception|caution):\*\*\s*/i, ''),
+    }
+  }
+  if (
+    lower.startsWith('**self-assessment:**') ||
+    lower.startsWith('**review question:**') ||
+    lower.startsWith('**review questions:**') ||
+    lower.startsWith('**exercise:**') ||
+    lower.startsWith('**practice:**') ||
+    lower.startsWith('**check:**')
+  ) {
+    return {
+      type: 'quiz',
+      title: 'SELF-ASSESSMENT & ACTIVE RECALL',
+      body: text.replace(/^\*\*(self-assessment|review questions?|exercise|practice|check):\*\*\s*/i, ''),
+    }
+  }
+  if (lower.startsWith('**takeaway:**') || lower.startsWith('**key takeaway:**')) {
+    return {
+      type: 'takeaway',
+      title: 'HIGH-YIELD TAKEAWAY',
+      body: text.replace(/^\*\*(takeaway|key takeaway):\*\*\s*/i, ''),
+    }
+  }
+  return {
+    type: 'default',
+    title: '',
+    body: text,
+  }
+}
+
 function BlockRenderer({ block }: { block: BlockToken }) {
   switch (block.type) {
     case 'heading': {
@@ -453,12 +471,66 @@ function BlockRenderer({ block }: { block: BlockToken }) {
         </ol>
       )
 
-    case 'blockquote':
+    case 'blockquote': {
+      const callout = parseCalloutType(block.text)
+      if (callout.type === 'default') {
+        return (
+          <blockquote className="my-2 rounded-r-lg border-l-2 border-teal-500/70 bg-teal-50/50 py-1.5 px-3 text-[12px] italic text-slate-700 dark:border-teal-400/80 dark:bg-teal-950/20 dark:text-slate-300">
+            <InlineRenderer text={block.text} />
+          </blockquote>
+        )
+      }
+
+      const styles = {
+        definition: {
+          border: 'border-l-4 border-sky-500 bg-sky-50/70 dark:bg-sky-950/30 border-sky-200/60 dark:border-sky-800/40',
+          header: 'text-sky-700 dark:text-sky-300',
+          icon: '🎯',
+        },
+        theorem: {
+          border: 'border-l-4 border-indigo-500 bg-indigo-50/70 dark:bg-indigo-950/30 border-indigo-200/60 dark:border-indigo-800/40',
+          header: 'text-indigo-700 dark:text-indigo-300',
+          icon: '📐',
+        },
+        example: {
+          border: 'border-l-4 border-blue-500 bg-blue-50/70 dark:bg-blue-950/30 border-blue-200/60 dark:border-blue-800/40',
+          header: 'text-blue-700 dark:text-blue-300',
+          icon: '🧪',
+        },
+        intuition: {
+          border: 'border-l-4 border-amber-500 bg-amber-50/70 dark:bg-amber-950/30 border-amber-200/60 dark:border-amber-800/40',
+          header: 'text-amber-700 dark:text-amber-300',
+          icon: '💡',
+        },
+        warning: {
+          border: 'border-l-4 border-rose-500 bg-rose-50/70 dark:bg-rose-950/30 border-rose-200/60 dark:border-rose-800/40',
+          header: 'text-rose-700 dark:text-rose-300',
+          icon: '⚠️',
+        },
+        quiz: {
+          border: 'border-l-4 border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200/60 dark:border-emerald-800/40',
+          header: 'text-emerald-700 dark:text-emerald-300',
+          icon: '❓',
+        },
+        takeaway: {
+          border: 'border-l-4 border-teal-600 bg-teal-50/70 dark:bg-teal-950/30 border-teal-200/60 dark:border-teal-800/40',
+          header: 'text-teal-700 dark:text-teal-300',
+          icon: '⚡',
+        },
+      }[callout.type]
+
       return (
-        <blockquote className="my-2 rounded-r-lg border-l-2 border-teal-500/70 bg-teal-50/50 py-1.5 px-3 text-[12px] italic text-slate-700 dark:border-teal-400/80 dark:bg-teal-950/20 dark:text-slate-300">
-          <InlineRenderer text={block.text} />
-        </blockquote>
+        <div className={clsx('my-2.5 rounded-lg border p-3 text-xs not-italic shadow-2xs', styles.border)}>
+          <div className={clsx('mb-1 flex items-center gap-1.5 font-bold uppercase tracking-wider text-[9.5px]', styles.header)}>
+            <span>{styles.icon}</span>
+            <span>{callout.title}</span>
+          </div>
+          <div className="leading-relaxed text-slate-800 dark:text-slate-200 text-[12px]">
+            <InlineRenderer text={callout.body} />
+          </div>
+        </div>
       )
+    }
 
     case 'codeblock':
       return <CodeBlock lang={block.lang} code={block.code} />
