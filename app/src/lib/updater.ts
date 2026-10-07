@@ -77,7 +77,7 @@ export const useUpdaterStore = create<UpdaterState>((set) => ({
         currentUpdateInstance = null
         set({ status: 'up-to-date', updateInfo: null })
         if (!options.silent) {
-          toast.info('Deniz is Up to Date', 'You are running the latest version (v1.0.0).')
+          toast.info('Deniz is Up to Date', 'You are running the latest version of Deniz.')
         }
       }
     } catch (err: any) {
