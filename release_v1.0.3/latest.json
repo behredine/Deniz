@@ -1,11 +1,11 @@
-﻿{
-    "version":  "1.0.3",
-    "notes":  "Deniz v1.0.3: High-yield conceptual quizzes (mastery over verbatim copy-paste), natural AI assistant without defensive book disclaimers, zero-loss multi-page PDF notes generator, and seamless zero-latency TTS reading voice.",
-    "pub_date":  "2026-10-09T06:14:02Z",
-    "platforms":  {
-                      "windows-x86_64":  {
-                                             "signature":  "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTTnMxY0FZWVFlczNmS2QwRjBYeGZDa24wU0RjRGZBZGV2TEg2UFp6cUhtZEpIQ2V4OGdpSGhkQlN6TnY4T0hUVEc2N1RVeWxGR3FYWGxWOTA5WGZCMCtHS1Z2eWNnMGdnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzkxNTI2MzkyCWZpbGU6RGVuaXpfMS4wLjNfeDY0LXNldHVwLmV4ZQpXM1F0R1Y0N25DMVZUZXY0SWRGQ3pmWFlXaGJQUUZobC9lZkU1YXMxd2J1TjIyL0FvaklRMjBYQVRBOTV2NG4yVEc3SFN1RzFvanJRcVk4QXJDME5Cdz09Cg==",
-                                             "url":  "https://github.com/behredine/Deniz/releases/download/v1.0.3/Deniz_1.0.3_x64-setup.exe"
-                                         }
-                  }
+{
+    "version": "1.0.3",
+    "notes": "Deniz v1.0.3: High-yield conceptual quizzes (mastery over verbatim copy-paste), natural AI assistant without defensive book disclaimers, zero-loss multi-page PDF notes generator, and seamless zero-latency TTS reading voice.",
+    "pub_date": "2026-10-09T06:14:02Z",
+    "platforms": {
+        "windows-x86_64": {
+            "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTTnMxY0FZWVFlczNmS2QwRjBYeGZDa24wU0RjRGZBZGV2TEg2UFp6cUhtZEpIQ2V4OGdpSGhkQlN6TnY4T0hUVEc2N1RVeWxGR3FYWGxWOTA5WGZCMCtHS1Z2eWNnMGdnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzkxNTI2MzkyCWZpbGU6RGVuaXpfMS4wLjNfeDY0LXNldHVwLmV4ZQpXM1F0R1Y0N25DMVZUZXY0SWRGQ3pmWFlXaGJQUUZobC9lZkU1YXMxd2J1TjIyL0FvaklRMjBYQVRBOTV2NG4yVEc3SFN1RzFvanJRcVk4QXJDME5Cdz09Cg==",
+            "url": "https://github.com/behredine/deniz-release/releases/download/v1.0.3/Deniz_1.0.3_x64-setup.exe"
+        }
+    }
 }
