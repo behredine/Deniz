@@ -55,8 +55,31 @@ export function PdfView({
 
   const [ready, setReady] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [scale, setScale] = useState(1)
-  const [mode, setMode] = useState<'fit-width' | 'fit-page' | 'custom'>('fit-width')
+  const docId = useReader((s) => s.document?.id)
+  const [scale, setScale] = useState(() => {
+    try {
+      const s = docId && typeof localStorage !== 'undefined' ? localStorage.getItem('deniz_pdf_scale_' + docId) : null
+      return s ? clampScale(Number.parseFloat(s)) : 1
+    } catch {
+      return 1
+    }
+  })
+  const [mode, setMode] = useState<'fit-width' | 'fit-page' | 'custom'>(() => {
+    try {
+      const m = docId && typeof localStorage !== 'undefined' ? localStorage.getItem('deniz_pdf_mode_' + docId) : null
+      return (m === 'fit-width' || m === 'fit-page' || m === 'custom') ? m : 'fit-width'
+    } catch {
+      return 'fit-width'
+    }
+  })
+
+  useEffect(() => {
+    if (!docId || typeof localStorage === 'undefined') return
+    try {
+      localStorage.setItem('deniz_pdf_scale_' + docId, String(scale))
+      localStorage.setItem('deniz_pdf_mode_' + docId, mode)
+    } catch {}
+  }, [docId, scale, mode])
   const [total, setTotal] = useState(totalPages ?? 0)
   const [scrollW, setScrollW] = useState(1024)
   const [scrollH, setScrollH] = useState(768)

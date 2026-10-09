@@ -74,7 +74,7 @@ import { escapeHtml, normalizeMath, renderMathHtml, segmentBareLatex, segmentMat
 import katexCss from 'katex/dist/katex.min.css?raw'
 import type { CompiledNotebook, CompiledSection } from '../types'
 import { formatDuration, detectPlatform } from './platform'
-import { renderDiagramSvg, autoSynthesizeDiagram } from './diagramRenderer'
+import { renderDiagramSvg } from './diagramRenderer'
 import { trackNotebookExported } from './telemetry'
 
 export interface NotebookPdfData {
@@ -857,18 +857,18 @@ export function getSlideStyles(): string {
     /* ── 16:9 / A4 Landscape Presentation Slide ──────────────── */
     .nb-slide {
       width: 1123px;
-      height: 794px;
       min-height: 794px;
-      max-height: 794px;
       background: #ffffff;
       position: relative;
       box-sizing: border-box;
-      overflow: hidden;
+      overflow: visible;
       display: flex;
       flex-direction: column;
       padding: 24px 38px 18px 38px;
       page-break-after: always;
       break-after: page;
+      word-break: break-word;
+      overflow-wrap: break-word;
     }
 
     /* ── Cover Slide ────────────────────────────────────────── */
@@ -1238,8 +1238,10 @@ export function getSlideStyles(): string {
       flex-direction: column;
       flex: 1;
       min-height: 0;
-      overflow: hidden;
+      overflow: visible;
       box-sizing: border-box;
+      word-break: break-word;
+      overflow-wrap: break-word;
     }
 
     .nb-diagram-card {
@@ -1707,11 +1709,11 @@ export function generateSlideDeckHtml(nb: CompiledNotebook): string {
       // Cleanly parse markdown into structured components without splitting raw HTML
       const parsed = parseSlideMarkdown(sec.content)
 
-      // Diagram Resolution: explicit sec.diagram > diagram embedded in content > autoSynthesizeDiagram
+      // Diagram Resolution: explicit sec.diagram > diagram embedded in content > null (selective, not deterministic)
       const diagramCode =
-        sec.diagram?.trim() ||
+        (sec.diagram && sec.diagram.trim()) ||
         parsed.extractedDiagram ||
-        autoSynthesizeDiagram(sec.title, sec.content, sec.takeaway)
+        null
 
       // Segregate callouts so content balances symmetrically between left & right cards:
       // Left Card: Definitions, Theorems, Intuition, Pitfalls/Warnings, Self-Assessment
@@ -1771,11 +1773,15 @@ export function generateSlideDeckHtml(nb: CompiledNotebook): string {
 
       const cardTitle = diagramCode
         ? '📐 SYSTEM ARCHITECTURE & VECTOR FLOW'
+        : parsed.codeBlocks.length > 0
+        ? '💻 CODE IMPLEMENTATION & PATTERNS'
         : parsed.mathCards.length > 0
         ? '📐 MATHEMATICAL FORMULATION & ANALYSIS'
+        : practicalCallouts.length > 0
+        ? '💡 WORKED EXAMPLE & APPLICATION'
         : '🔍 TECHNICAL SPECIFICATION & EVIDENCE'
 
-      const isSingle = sec.layout === 'single'
+      const isSingle = sec.layout === 'single' || (!diagramCode && !hasSecondary)
       const gridCls = isSingle ? 'nb-slide-grid nb-slide-grid-single' : 'nb-slide-grid'
 
       const takeawayHtml = sec.takeaway?.trim()
@@ -1809,7 +1815,7 @@ export function generateSlideDeckHtml(nb: CompiledNotebook): string {
             <div class="nb-slide-col nb-slide-col-left">
               <div class="nb-card">
                 <div class="nb-card-title">📌 CORE ARCHITECTURAL PRINCIPLES & THEORY</div>
-                <div class="nb-card-body" style="display:flex;flex-direction:column;gap:6px;overflow:hidden;">
+                <div class="nb-card-body" style="display:flex;flex-direction:column;gap:6px;overflow:visible;word-break:break-word;overflow-wrap:break-word;">
                   ${objectivesHtml}
                   ${leftColHtml}
                   ${conceptCallouts.join('\n')}
@@ -1824,7 +1830,7 @@ export function generateSlideDeckHtml(nb: CompiledNotebook): string {
                 : `<div class="nb-slide-col nb-slide-col-right">
                     <div class="nb-card">
                       <div class="nb-card-title">${cardTitle}</div>
-                      <div class="nb-card-body" style="display:flex;flex-direction:column;gap:8px;height:100%;overflow:hidden;">
+                      <div class="nb-card-body" style="display:flex;flex-direction:column;gap:8px;height:100%;overflow:visible;word-break:break-word;overflow-wrap:break-word;">
                         ${diagramElementHtml}
                         ${secondaryRightHtml}
                       </div>
@@ -1902,6 +1908,9 @@ export function getNotebookStyles(): string {
       page-break-after: always;
       break-after: page;
       position: relative;
+      overflow: visible;
+      word-break: break-word;
+      overflow-wrap: break-word;
     }
 
     .nb-cover-page {
@@ -2563,7 +2572,7 @@ function estimateSectionWeight(sec: CompiledSection): number {
   const textLen = (sec.content || '').length
   const mathMatches = (sec.content || '').match(/(\$\$|\\\[|\n```)/g)?.length || 0
   const lines = (sec.content || '').split('\n').length
-  const diagramCode = sec.diagram?.trim() || autoSynthesizeDiagram(sec.title, sec.content, sec.takeaway)
+  const diagramCode = (sec.diagram && sec.diagram.trim()) || null
   let weight = 120 + Math.ceil(textLen / 1.8) + lines * 10 + mathMatches * 90
   if (sec.takeaway) weight += 90
   if (diagramCode) weight += 200
@@ -2712,7 +2721,7 @@ export function generateNotebookBodyHtml(nb: CompiledNotebook): string {
   }
 
   // Content Pages: strict budgeting to guarantee zero clipping or overflow
-  const PAGE_BUDGET = 440
+  const PAGE_BUDGET = 320
 
   chapters.forEach((ch, chIdx) => {
     const sections = ch.sections || []
@@ -2774,9 +2783,9 @@ export function generateNotebookBodyHtml(nb: CompiledNotebook): string {
       const contentHtml = markdownToNotebookHtml(cleanedContent)
 
       const diagramCode =
-        sec.diagram?.trim() ||
+        (sec.diagram && sec.diagram.trim()) ||
         extractedDiagram ||
-        autoSynthesizeDiagram(sec.title, sec.content, sec.takeaway)
+        null
       const diagramHtml = diagramCode
         ? `<div class="nb-diagram-card"><div class="nb-diagram-card-title">📐 SYSTEM ARCHITECTURE & VECTOR FLOW</div><div class="nb-diagram-svg-container">${renderDiagramSvg(diagramCode, { maxHeight: 220 })}</div></div>`
         : ''
@@ -2830,12 +2839,52 @@ export function generateNotebookBodyHtml(nb: CompiledNotebook): string {
       const weight = estimateSectionWeight(sec)
       const bannerWeight = currentBannerRendered ? 0 : 100
 
-      if (currentPageWeight + bannerWeight + weight > PAGE_BUDGET && currentSectionsHtml.length > 0) {
+      if (weight > 320 && (selfAssessmentHtml || takeawayHtml) && contentHtml.length > 300) {
+        // High density section: split across pages to keep typography airy and prevent crowding
+        if (currentSectionsHtml.length > 0) {
+          flushPage()
+        }
+        // Part 1: Section Header + Objectives + Core Content & Diagram
+        const part1Html = `
+        <article class="nb-section">
+          <header class="nb-section-header">
+            <div class="nb-section-num">${chIdx + 1}.${sIdx + 1}</div>
+            <h3 class="nb-section-title">${sec.title || 'Untitled Section'}</h3>
+            ${pageBadge}
+          </header>
+          <div class="nb-section-content">
+            ${objectivesHtml}
+            ${contentHtml}
+            ${diagramHtml}
+          </div>
+        </article>
+        `
+        currentSectionsHtml += part1Html
         flushPage()
-      }
 
-      currentSectionsHtml += sectionHtml
-      currentPageWeight += weight
+        // Part 2: Section Continuation + Active Recall & Takeaway
+        const part2Html = `
+        <article class="nb-section">
+          <header class="nb-section-header">
+            <div class="nb-section-num">${chIdx + 1}.${sIdx + 1}b</div>
+            <h3 class="nb-section-title">${sec.title || 'Untitled Section'} (Active Recall & Synthesis)</h3>
+          </header>
+          <div class="nb-section-content">
+            ${selfAssessmentHtml}
+            ${takeawayHtml}
+          </div>
+        </article>
+        `
+        currentSectionsHtml += part2Html
+        currentPageWeight += 120
+      } else {
+        if (currentPageWeight + bannerWeight + weight > PAGE_BUDGET && currentSectionsHtml.length > 0) {
+          flushPage()
+        }
+
+        currentSectionsHtml += sectionHtml
+        currentPageWeight += weight
+      }
     })
 
     flushPage()
@@ -2968,25 +3017,83 @@ export async function exportCompiledNotebookPdf(
       compress: true,
     })
 
-    // Render each slide/page into an exact A4 page
+    let isFirstPage = true
+
+    // Render each slide/page into an exact A4 page with dynamic multi-page overflow protection
     for (let i = 0; i < pageEls.length; i++) {
       const pageEl = pageEls[i]
-      const canvas = await html2canvas(pageEl, {
-        scale: 2.0, // Crisp 192 DPI print quality
-        useCORS: true,
-        backgroundColor: '#ffffff',
-        width: pageWidthPx,
-        height: pageHeightPx,
-        windowWidth: pageWidthPx,
-        windowHeight: pageHeightPx,
-        logging: false,
-      })
+      const actualHeight = Math.max(pageEl.scrollHeight, pageEl.offsetHeight, pageHeightPx)
+      const hasOverflow = actualHeight > pageHeightPx + 15
 
-      const imgData = canvas.toDataURL('image/jpeg', 0.95)
-      if (i > 0) {
-        doc.addPage('a4', pdfOrientation)
+      if (hasOverflow) {
+        // Multi-page slicing for overflowing content: NEVER LOSE OR CLIP TEXT!
+        const fullCanvas = await html2canvas(pageEl, {
+          scale: 2.0,
+          useCORS: true,
+          backgroundColor: '#ffffff',
+          width: pageWidthPx,
+          height: actualHeight,
+          windowWidth: pageWidthPx,
+          windowHeight: actualHeight,
+          logging: false,
+        })
+
+        const sliceHeightPx = pageHeightPx
+        const totalSlices = Math.ceil(actualHeight / sliceHeightPx)
+
+        for (let s = 0; s < totalSlices; s++) {
+          const sliceCanvas = document.createElement('canvas')
+          sliceCanvas.width = fullCanvas.width
+          sliceCanvas.height = Math.round(sliceHeightPx * 2.0)
+          const ctx = sliceCanvas.getContext('2d')
+          if (ctx) {
+            ctx.fillStyle = '#ffffff'
+            ctx.fillRect(0, 0, sliceCanvas.width, sliceCanvas.height)
+            const sourceY = Math.round(s * sliceHeightPx * 2.0)
+            const sourceHeight = Math.min(fullCanvas.height - sourceY, Math.round(sliceHeightPx * 2.0))
+            if (sourceHeight > 0) {
+              ctx.drawImage(
+                fullCanvas,
+                0,
+                sourceY,
+                fullCanvas.width,
+                sourceHeight,
+                0,
+                0,
+                sliceCanvas.width,
+                sourceHeight,
+              )
+            }
+          }
+
+          const imgData = sliceCanvas.toDataURL('image/jpeg', 0.95)
+          if (!isFirstPage) {
+            doc.addPage('a4', pdfOrientation)
+          } else {
+            isFirstPage = false
+          }
+          doc.addImage(imgData, 'JPEG', 0, 0, pdfPageW, pdfPageH, undefined, 'FAST')
+        }
+      } else {
+        const canvas = await html2canvas(pageEl, {
+          scale: 2.0, // Crisp 192 DPI print quality
+          useCORS: true,
+          backgroundColor: '#ffffff',
+          width: pageWidthPx,
+          height: pageHeightPx,
+          windowWidth: pageWidthPx,
+          windowHeight: pageHeightPx,
+          logging: false,
+        })
+
+        const imgData = canvas.toDataURL('image/jpeg', 0.95)
+        if (!isFirstPage) {
+          doc.addPage('a4', pdfOrientation)
+        } else {
+          isFirstPage = false
+        }
+        doc.addImage(imgData, 'JPEG', 0, 0, pdfPageW, pdfPageH, undefined, 'FAST')
       }
-      doc.addImage(imgData, 'JPEG', 0, 0, pdfPageW, pdfPageH, undefined, 'FAST')
     }
 
     const arrayBuffer = doc.output('arraybuffer')

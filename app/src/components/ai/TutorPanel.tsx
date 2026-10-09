@@ -11,12 +11,12 @@ import { retrieveContext } from '../../lib/retrieval'
 import { saveGeneratedNote } from '../../lib/notes'
 import { useNotes } from '../../stores/useNotes'
 import { Button } from '../ui/button'
-import { X, Send, Loader2, ChevronDown, RotateCcw, History, BookMarked, Check, Maximize2, Minimize2, Volume2, Square, Pause, Play } from 'lucide-react'
+import { X, Send, Loader2, ChevronDown, RotateCcw, History, BookMarked, Check, Maximize2, Minimize2, Volume2, Square, Pause, Play, ArrowDown } from 'lucide-react'
 import { clsx } from 'clsx'
 import { BrandIcon } from '../ui/BrandIcon'
 import { FormattedMessage } from './FormattedMessage'
 import { trackAiTutorQuery } from '../../lib/telemetry'
-import { speechService } from '../../lib/speech'
+import { speechService, SPEECH_RATES } from '../../lib/speech'
 
 const QUICK_ACTIONS = [
   'Explain this simply',
@@ -67,7 +67,27 @@ export function TutorPanel({
   const [isPaused, setIsPaused] = useState<boolean>(false)
   const [speechRate, setSpeechRate] = useState<number>(() => speechService.getRate())
   const endRef = useRef<HTMLDivElement>(null)
+  const scrollContainerRef = useRef<HTMLDivElement>(null)
+  const [showScrollBottom, setShowScrollBottom] = useState(false)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+
+  const scrollToBottom = useCallback((behavior: ScrollBehavior = 'smooth') => {
+    if (scrollContainerRef.current) {
+      scrollContainerRef.current.scrollTo({
+        top: scrollContainerRef.current.scrollHeight,
+        behavior,
+      })
+    } else {
+      endRef.current?.scrollIntoView({ behavior })
+    }
+  }, [])
+
+  const handleScroll = useCallback(() => {
+    const el = scrollContainerRef.current
+    if (!el) return
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
+    setShowScrollBottom(distanceFromBottom > 80)
+  }, [])
 
   // Listen to speech synthesis state updates
   useEffect(() => {
@@ -83,9 +103,9 @@ export function TutorPanel({
   }, [])
 
   const cycleSpeechRate = () => {
-    const rates = [1.0, 1.25, 1.5, 1.75, 2.0]
+    const rates = SPEECH_RATES
     const current = speechService.getRate()
-    const idx = rates.indexOf(current)
+    const idx = rates.indexOf(current as (typeof SPEECH_RATES)[number])
     const next = idx === -1 || idx === rates.length - 1 ? rates[0] : rates[idx + 1]
     speechService.setRate(next)
   }
@@ -118,9 +138,38 @@ export function TutorPanel({
     }
   }, [document?.id, document?.title, openBookConversation])
 
+  // Always show the last message when opening or switching conversations
+  const prevConvIdRef = useRef<string | null>(null)
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [messages])
+    if (activeConversationId !== prevConvIdRef.current) {
+      prevConvIdRef.current = activeConversationId
+      scrollToBottom('auto')
+      const timer = setTimeout(() => scrollToBottom('auto'), 50)
+      return () => clearTimeout(timer)
+    }
+  }, [activeConversationId, scrollToBottom])
+
+  // Auto-scroll when messages update or load
+  const prevMsgCountRef = useRef(0)
+  useEffect(() => {
+    if (messages.length === 0) return
+    const el = scrollContainerRef.current
+    if (prevMsgCountRef.current === 0 && messages.length > 0) {
+      prevMsgCountRef.current = messages.length
+      scrollToBottom('auto')
+      const timer = setTimeout(() => scrollToBottom('auto'), 60)
+      return () => clearTimeout(timer)
+    }
+    prevMsgCountRef.current = messages.length
+    if (!el) {
+      endRef.current?.scrollIntoView({ behavior: 'smooth' })
+      return
+    }
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
+    if (distanceFromBottom < 160 || thinking) {
+      scrollToBottom('smooth')
+    }
+  }, [messages, thinking, scrollToBottom])
 
   const ask = async (question: string) => {
     const trimmed = question.trim()
@@ -172,19 +221,22 @@ export function TutorPanel({
 
     let aiContext: AIContext | undefined
     try {
+      // When taking a note (/note), scope to the current page if no selection was made.
+      // For general chat questions, leave pageNumber undefined so it is not page-restricted.
+      const notePage = (isNoteCommand || currentSelection) ? (pageNumber || document.last_page) : undefined
       const ctx = await retrieveContext({
         documentId: document.id,
-        pageNumber: pageNumber || document.last_page,
-        selectedText: currentSelection ?? section?.selected,
+        pageNumber: notePage,
+        selectedText: currentSelection ?? undefined,
         query: rawNoteInstruction || trimmed,
         maxChunks: 6,
       })
 
       aiContext = {
         document_id: document.id,
-        page_number: pageNumber || document.last_page,
+        page_number: notePage,
         selected_text: currentSelection ?? undefined,
-        section_title: section?.title,
+        section_title: currentSelection ? section?.title : undefined,
         chunks: ctx.chunks,
       }
       setContextText(describeContext(aiContext))
@@ -208,15 +260,15 @@ export function TutorPanel({
 
     try {
       if (isNoteCommand) {
-        // Build optimal instruction for note generation
+        // Build optimal instruction for note generation (cognitive anchoring, analogies, not bulky)
         let finalInstruction = rawNoteInstruction
         if (!finalInstruction) {
           if (currentSelection) {
             finalInstruction =
-              'Synthesize the selected text into a clear, high-yield study note focusing on the core concept, key details, and memorable takeaway.'
+              'Distill this selection into an exceptional, non-bulky study note with an intuitive analogy, core mechanism, minimal code or concrete example if applicable, common pitfall, and memorable takeaway. Do not copy-paste or repeat what was read.'
           } else {
             finalInstruction =
-              'Extract and summarize the most important educational concepts from this page into a structured, high-yield study note for revision.'
+              'Distill the key concept from this page into an exceptional, non-bulky study note with an intuitive analogy, core mechanism, minimal code or concrete example if applicable, common pitfall, and memorable takeaway. Do not copy-paste or repeat what was read.'
           }
         }
 
@@ -498,148 +550,166 @@ export function TutorPanel({
         </div>
       )}
 
-      <div className="flex-1 space-y-3 overflow-y-auto px-4 py-3">
-        {messages.length === 0 && (
-          <div className="flex flex-col gap-2 pt-2">
-            <p className="text-[13px] leading-relaxed text-slate-500 dark:text-slate-400">
-              Ask anything about {document?.title ? <span className="font-medium text-slate-700 dark:text-slate-300">"{document.title}"</span> : "the page you're reading"}. I'll pull in relevant context and keep your chat saved locally for this book.
-            </p>
-            <div className="flex flex-wrap gap-1.5">
-              {QUICK_ACTIONS.map((q) => (
-                <button
-                  key={q}
-                  onClick={() => ask(q)}
-                  disabled={!hasProvider}
-                  className="rounded-md border border-slate-200 px-2.5 py-1 text-[11px] text-slate-600 transition-colors hover:border-teal-400 hover:text-teal-800 disabled:opacity-40 dark:border-slate-700 dark:text-slate-300 dark:hover:border-teal-700 dark:hover:text-teal-200"
-                >
-                  {q}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {messages.map((m) => {
-          const isNoteMessage =
-            m.role === 'assistant' &&
-            (m.content.startsWith('### 📝 Study Note:') ||
-              (m.context_json && m.context_json.includes('"is_note":true')))
-
-          return (
-            <div
-              key={m.id}
-              className={clsx(
-                'max-w-[94%] rounded-xl px-3.5 py-2.5 text-[13px] leading-relaxed shadow-xs transition-all',
-                m.role === 'user'
-                  ? 'ml-auto bg-slate-800 text-white shadow-sm dark:bg-slate-700'
-                  : isNoteMessage
-                  ? 'border border-emerald-300/80 bg-emerald-50/50 text-slate-800 shadow-xs dark:border-emerald-700/60 dark:bg-emerald-950/25 dark:text-slate-200'
-                  : 'border border-slate-200/70 bg-slate-50/90 text-slate-800 shadow-xs dark:border-slate-700/60 dark:bg-slate-800 dark:text-slate-200',
-              )}
-            >
-              {m.role === 'assistant' && (
-                <div className="flex items-center justify-between gap-1.5 mb-2 pb-1 border-b border-slate-200/50 dark:border-slate-700/50 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
-                  <div className="flex items-center gap-1.5">
-                    <BrandIcon variant="small" size={14} className="shrink-0" />
-                    <span>Deniz Assistant</span>
-                  </div>
-                  <div className="flex items-center gap-1 font-normal">
-                    {speakingMsgId === m.id ? (
-                      <div className="flex items-center gap-1.5 bg-emerald-500/10 dark:bg-emerald-500/20 rounded-md px-2 py-0.5 border border-emerald-500/30">
-                        <button
-                          type="button"
-                          onClick={() => speechService.speak(m.id, m.content)}
-                          className="flex items-center gap-1 text-[10.5px] font-medium text-emerald-700 dark:text-emerald-300 hover:text-emerald-800 transition-colors cursor-pointer"
-                          title={isPaused ? 'Resume speaking' : 'Pause speaking'}
-                          aria-label={isPaused ? 'Resume' : 'Pause'}
-                        >
-                          {isPaused ? <Play size={11} className="fill-current" /> : <Pause size={11} className="fill-current" />}
-                          <span>{isPaused ? 'Paused' : 'Listening…'}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            cycleSpeechRate()
-                          }}
-                          className="rounded bg-emerald-600/15 dark:bg-emerald-400/20 px-1.5 py-0.2 text-[10px] font-bold text-emerald-800 dark:text-emerald-200 hover:bg-emerald-600/30 transition-colors cursor-pointer"
-                          title="Reading speed (click to cycle: 1x, 1.25x, 1.5x, 1.75x, 2x)"
-                        >
-                          {speechRate}x
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => speechService.stop()}
-                          className="text-slate-400 hover:text-rose-500 ml-0.5 transition-colors cursor-pointer"
-                          title="Stop audio"
-                          aria-label="Stop audio"
-                        >
-                          <Square size={10} className="fill-current" />
-                        </button>
-                      </div>
-                    ) : (
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => speechService.speak(m.id, m.content)}
-                          className="flex items-center gap-1 text-[10.5px] text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-300 rounded px-1.5 py-0.5 hover:bg-slate-200/50 dark:hover:bg-slate-700/50 transition-colors cursor-pointer"
-                          title={`Listen to this response (${speechRate}x speed)`}
-                          aria-label="Listen to response"
-                        >
-                          <Volume2 size={12} strokeWidth={2.2} />
-                          <span>Listen</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={cycleSpeechRate}
-                          className="text-[10px] font-mono text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 rounded px-1 py-0.5 hover:bg-slate-200/50 dark:hover:bg-slate-700/50 transition-colors cursor-pointer"
-                          title="Reading speed (click to cycle: 1x, 1.25x, 1.5x, 1.75x, 2x)"
-                        >
-                          {speechRate}x
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-              {m.role === 'assistant' ? (
-                <FormattedMessage content={m.content} />
-              ) : (
-                <div className="whitespace-pre-wrap">{m.content}</div>
-              )}
-              {isNoteMessage && (
-                <div className="mt-3 flex items-center justify-between border-t border-teal-200/70 pt-2 dark:border-teal-800/60">
-                  <span className="flex items-center gap-1.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
-                    <Check size={12} strokeWidth={2.5} /> Saved to Notebook
-                  </span>
+      <div className="relative flex-1 min-h-0 flex flex-col">
+        <div
+          ref={scrollContainerRef}
+          onScroll={handleScroll}
+          className="flex-1 space-y-3 overflow-y-auto px-4 py-3"
+        >
+          {messages.length === 0 && (
+            <div className="flex flex-col gap-2 pt-2">
+              <p className="text-[13px] leading-relaxed text-slate-500 dark:text-slate-400">
+                Ask anything about {document?.title ? <span className="font-medium text-slate-700 dark:text-slate-300">"{document.title}"</span> : "the page you're reading"}. I'll pull in relevant context and keep your chat saved locally for this book.
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {QUICK_ACTIONS.map((q) => (
                   <button
-                    type="button"
-                    onClick={() => {
-                      useApp.getState().setRoute({ name: 'notebooks', documentId: document?.id })
-                    }}
-                    className="flex items-center gap-1 rounded-md bg-teal-600 px-2.5 py-1 text-[11px] font-medium text-white shadow-xs hover:bg-teal-700 transition-colors cursor-pointer"
+                    key={q}
+                    onClick={() => ask(q)}
+                    disabled={!hasProvider}
+                    className="rounded-md border border-slate-200 px-2.5 py-1 text-[11px] text-slate-600 transition-colors hover:border-teal-400 hover:text-teal-800 disabled:opacity-40 dark:border-slate-700 dark:text-slate-300 dark:hover:border-teal-700 dark:hover:text-teal-200"
                   >
-                    <BookMarked size={12} />
-                    <span>Open in Notebook</span>
+                    {q}
                   </button>
-                </div>
-              )}
+                ))}
+              </div>
             </div>
-          )
-        })}
+          )}
 
-        {thinking && (
-          <div className="flex items-center gap-2.5 rounded-xl border border-teal-100 bg-teal-50/70 px-3.5 py-2 text-[12px] text-teal-900 shadow-xs dark:border-teal-900/40 dark:bg-teal-950/30 dark:text-teal-200 animate-pulse">
-            <Loader2 size={13} className="animate-spin text-teal-600 dark:text-teal-400 shrink-0" />
-            <span className="font-medium">
-              {thinkingPhase === 'retrieving'
-                ? 'Gathering page context…'
-                : 'Deniz AI is answering…'}
-            </span>
-          </div>
+          {messages.map((m) => {
+            const isNoteMessage =
+              m.role === 'assistant' &&
+              (m.content.startsWith('### 📝 Study Note:') ||
+                (m.context_json && m.context_json.includes('"is_note":true')))
+
+            return (
+              <div
+                key={m.id}
+                className={clsx(
+                  'max-w-[94%] rounded-xl px-3.5 py-2.5 text-[13px] leading-relaxed shadow-xs transition-all',
+                  m.role === 'user'
+                    ? 'ml-auto bg-slate-800 text-white shadow-sm dark:bg-slate-700'
+                    : isNoteMessage
+                    ? 'border border-emerald-300/80 bg-emerald-50/50 text-slate-800 shadow-xs dark:border-emerald-700/60 dark:bg-emerald-950/25 dark:text-slate-200'
+                    : 'border border-slate-200/70 bg-slate-50/90 text-slate-800 shadow-xs dark:border-slate-700/60 dark:bg-slate-800 dark:text-slate-200',
+                )}
+              >
+                {m.role === 'assistant' && (
+                  <div className="flex items-center justify-between gap-1.5 mb-2 pb-1 border-b border-slate-200/50 dark:border-slate-700/50 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                    <div className="flex items-center gap-1.5">
+                      <BrandIcon variant="small" size={14} className="shrink-0" />
+                      <span>Deniz Assistant</span>
+                    </div>
+                    <div className="flex items-center gap-1 font-normal">
+                      {speakingMsgId === m.id ? (
+                        <div className="flex items-center gap-1.5 bg-emerald-500/10 dark:bg-emerald-500/20 rounded-md px-2 py-0.5 border border-emerald-500/30">
+                          <button
+                            type="button"
+                            onClick={() => speechService.speak(m.id, m.content)}
+                            className="flex items-center gap-1 text-[10.5px] font-medium text-emerald-700 dark:text-emerald-300 hover:text-emerald-800 transition-colors cursor-pointer"
+                            title={isPaused ? 'Resume speaking' : 'Pause speaking'}
+                            aria-label={isPaused ? 'Resume' : 'Pause'}
+                          >
+                            {isPaused ? <Play size={11} className="fill-current" /> : <Pause size={11} className="fill-current" />}
+                            <span>{isPaused ? 'Paused' : 'Listening…'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              cycleSpeechRate()
+                            }}
+                            className="rounded bg-emerald-600/15 dark:bg-emerald-400/20 px-1.5 py-0.2 text-[10px] font-bold text-emerald-800 dark:text-emerald-200 hover:bg-emerald-600/30 transition-colors cursor-pointer"
+                            title="Reading speed (click to cycle: 1x, 1.25x, 1.5x, 1.75x, 2x)"
+                          >
+                            {speechRate}x
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => speechService.stop()}
+                            className="text-slate-400 hover:text-rose-500 ml-0.5 transition-colors cursor-pointer"
+                            title="Stop audio"
+                            aria-label="Stop audio"
+                          >
+                            <Square size={10} className="fill-current" />
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => speechService.speak(m.id, m.content)}
+                            className="flex items-center gap-1 text-[10.5px] text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-300 rounded px-1.5 py-0.5 hover:bg-slate-200/50 dark:hover:bg-slate-700/50 transition-colors cursor-pointer"
+                            title={`Listen to this response (${speechRate}x speed)`}
+                            aria-label="Listen to response"
+                          >
+                            <Volume2 size={12} strokeWidth={2.2} />
+                            <span>Listen</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={cycleSpeechRate}
+                            className="text-[10px] font-mono text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 rounded px-1 py-0.5 hover:bg-slate-200/50 dark:hover:bg-slate-700/50 transition-colors cursor-pointer"
+                            title="Reading speed (click to cycle: 1x, 1.25x, 1.5x, 1.75x, 2x)"
+                          >
+                            {speechRate}x
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+                {m.role === 'assistant' ? (
+                  <FormattedMessage content={m.content} />
+                ) : (
+                  <div className="whitespace-pre-wrap">{m.content}</div>
+                )}
+                {isNoteMessage && (
+                  <div className="mt-3 flex items-center justify-between border-t border-teal-200/70 pt-2 dark:border-teal-800/60">
+                    <span className="flex items-center gap-1.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                      <Check size={12} strokeWidth={2.5} /> Saved to Notebook
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        useApp.getState().setRoute({ name: 'notebooks', documentId: document?.id })
+                      }}
+                      className="flex items-center gap-1 rounded-md bg-teal-600 px-2.5 py-1 text-[11px] font-medium text-white shadow-xs hover:bg-teal-700 transition-colors cursor-pointer"
+                    >
+                      <BookMarked size={12} />
+                      <span>Open in Notebook</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )
+          })}
+
+          {thinking && (
+            <div className="flex items-center gap-2.5 rounded-xl border border-teal-100 bg-teal-50/70 px-3.5 py-2 text-[12px] text-teal-900 shadow-xs dark:border-teal-900/40 dark:bg-teal-950/30 dark:text-teal-200 animate-pulse">
+              <Loader2 size={13} className="animate-spin text-teal-600 dark:text-teal-400 shrink-0" />
+              <span className="font-medium">
+                {thinkingPhase === 'retrieving'
+                  ? 'Gathering page context…'
+                  : 'Deniz AI is answering…'}
+              </span>
+            </div>
+          )}
+          {error && <div className="text-[12px] text-rose-500">{error}</div>}
+          <div ref={endRef} />
+        </div>
+
+        {showScrollBottom && (
+          <button
+            type="button"
+            onClick={() => scrollToBottom('smooth')}
+            className="absolute bottom-3 right-4 z-20 flex h-9 w-9 items-center justify-center rounded-full bg-slate-900/90 text-white shadow-xl ring-1 ring-white/20 backdrop-blur-md transition-all hover:bg-teal-600 hover:scale-105 active:scale-95 dark:bg-teal-600 dark:text-white dark:hover:bg-teal-500 cursor-pointer animate-in fade-in zoom-in-90 duration-150"
+            title="Jump to last message"
+            aria-label="Scroll to bottom"
+          >
+            <ArrowDown size={16} strokeWidth={2.5} />
+          </button>
         )}
-        {error && <div className="text-[12px] text-rose-500">{error}</div>}
-        <div ref={endRef} />
       </div>
 
       <div className="border-t border-slate-200 p-3 dark:border-slate-800">
@@ -713,7 +783,7 @@ export function TutorPanel({
               hasProvider
                 ? selectedText
                   ? 'Ask anything about this selection…'
-                  : 'Ask about this page…'
+                  : 'Ask anything, or discuss this book…'
                 : 'Configure an AI provider first'
             }
             className="max-h-28 min-h-[36px] flex-1 resize-none rounded-md border border-slate-300 bg-white px-3 py-2 text-[13px] focus:outline-none focus:ring-2 focus:ring-teal-600/25 focus:border-teal-600 dark:border-slate-600 dark:bg-slate-800"
@@ -731,9 +801,9 @@ function describeContext(ctx: AIContext | null): string {
   if (!ctx) return ''
   const chips: string[] = []
   if (ctx.document_id) chips.push('Document')
-  if (ctx.page_number) chips.push(`Page ${ctx.page_number}`)
-  if (ctx.section_title) chips.push(ctx.section_title)
+  if (ctx.selected_text && ctx.page_number) chips.push(`Page ${ctx.page_number}`)
   if (ctx.selected_text) chips.push('Selected text')
+  if (ctx.selected_text && ctx.section_title) chips.push(ctx.section_title)
   if (ctx.chunks?.length) chips.push(`${ctx.chunks.length} excerpts`)
   return chips.join(' · ')
 }

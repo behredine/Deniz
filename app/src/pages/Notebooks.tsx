@@ -12,7 +12,7 @@ import { Button } from '../components/ui/button'
 import { PageHeader } from '../components/layout/AppShell'
 import { exportCompiledNotebookPdf, printCompiledNotebook } from '../lib/notebookPdf'
 import { compileNotebookAI, editSlideAI } from '../lib/ai'
-import { renderDiagramSvg, getCanonicalDiagramForTopic, autoSynthesizeDiagram } from '../lib/diagramRenderer'
+import { renderDiagramSvg, getCanonicalDiagramForTopic } from '../lib/diagramRenderer'
 import type { CompiledNotebook, CompiledSection, Note } from '../types'
 import { FormattedMessage } from '../components/ai/FormattedMessage'
 import { BrandIcon } from '../components/ui/BrandIcon'
@@ -1391,10 +1391,12 @@ export function NotebooksPage({ documentId }: { documentId?: string }) {
                               const effectiveDiagram =
                                 activeSection.diagram?.trim() ||
                                 embeddedDiagram ||
-                                autoSynthesizeDiagram(activeSection.title, activeSection.content, activeSection.takeaway)
+                                null
+
+                              const isSingle = !effectiveDiagram || activeSection.layout === 'single'
 
                               return (
-                                <div className="grid gap-3.5 flex-1 min-h-0 grid-cols-2 items-stretch">
+                                <div className={clsx('grid gap-3.5 flex-1 min-h-0 items-stretch', isSingle ? 'grid-cols-1' : 'grid-cols-2')}>
                                   {/* Left Card: Core Principles */}
                                   <div className="p-3.5 rounded-xl border border-sky-100 bg-sky-50/40 flex flex-col overflow-hidden">
                                     <div className="text-[9.5px] font-bold uppercase tracking-wider text-sky-700 mb-2 flex items-center gap-1">
@@ -1432,29 +1434,31 @@ export function NotebooksPage({ documentId }: { documentId?: string }) {
                                     )}
                                   </div>
 
-                                  {/* Right Card: Diagram / Math / Application */}
-                                  <div className="p-3.5 rounded-xl border border-sky-100 bg-sky-50/40 flex flex-col justify-between overflow-hidden min-h-0">
-                                    <div className="text-[9.5px] font-bold uppercase tracking-wider text-sky-700 mb-2 flex items-center justify-between shrink-0">
-                                      <div className="flex items-center gap-1">
-                                        <span>📐</span>
-                                        <span>SYSTEM ARCHITECTURE & VECTOR FLOW</span>
+                                  {/* Right Card: Diagram / Math / Application (only if diagram exists) */}
+                                  {effectiveDiagram && (
+                                    <div className="p-3.5 rounded-xl border border-sky-100 bg-sky-50/40 flex flex-col justify-between overflow-hidden min-h-0">
+                                      <div className="text-[9.5px] font-bold uppercase tracking-wider text-sky-700 mb-2 flex items-center justify-between shrink-0">
+                                        <div className="flex items-center gap-1">
+                                          <span>📐</span>
+                                          <span>SYSTEM ARCHITECTURE & VECTOR FLOW</span>
+                                        </div>
+                                        <button
+                                          onClick={() => setStudioTab('inspector')}
+                                          className="text-[9.5px] text-teal-600 hover:text-teal-700 font-semibold cursor-pointer"
+                                          title="Customize or edit diagram syntax"
+                                        >
+                                          Edit Diagram
+                                        </button>
                                       </div>
-                                      <button
-                                        onClick={() => setStudioTab('inspector')}
-                                        className="text-[9.5px] text-teal-600 hover:text-teal-700 font-semibold cursor-pointer"
-                                        title="Customize or edit diagram syntax"
-                                      >
-                                        Edit Diagram
-                                      </button>
-                                    </div>
 
-                                    <div
-                                      className="relative flex-1 min-h-0 w-full overflow-hidden"
-                                      dangerouslySetInnerHTML={{
-                                        __html: renderDiagramSvg(effectiveDiagram, { fit: true }),
-                                      }}
-                                    />
-                                  </div>
+                                      <div
+                                        className="relative flex-1 min-h-0 w-full overflow-hidden"
+                                        dangerouslySetInnerHTML={{
+                                          __html: renderDiagramSvg(effectiveDiagram, { fit: true }),
+                                        }}
+                                      />
+                                    </div>
+                                  )}
                                 </div>
                               )
                             })()}
@@ -1835,7 +1839,7 @@ export function NotebooksPage({ documentId }: { documentId?: string }) {
                                     const diagramCode =
                                       sec.diagram?.trim() ||
                                       embeddedDiagram ||
-                                      autoSynthesizeDiagram(sec.title, sec.content, sec.takeaway)
+                                      null
 
                                     return (
                                       <>

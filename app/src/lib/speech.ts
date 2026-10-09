@@ -3,7 +3,7 @@
 // Edge Natural voices, and intelligent system voice fallback.
 // Seamlessly operates in both Google Chrome / Browser mode and Desktop WebView2 mode.
 
-export const SPEECH_RATES = [1.0, 1.25, 1.5, 1.75, 2.0] as const
+export const SPEECH_RATES = [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5] as const
 export type SpeechRate = (typeof SPEECH_RATES)[number]
 
 export interface FormattedVoice {
@@ -120,6 +120,7 @@ class SpeechService {
   private currentChunkIndex: number = 0
   private currentAudio: HTMLAudioElement | null = null
   private currentAudioUrl: string | null = null
+  private preloadedAudio: { index: number; audio: HTMLAudioElement; url: string } | null = null
   public currentUtterance: SpeechSynthesisUtterance | null = null
 
   constructor() {
@@ -235,6 +236,9 @@ class SpeechService {
     if (this.currentAudio) {
       this.currentAudio.playbackRate = this.rate
     }
+    if (this.preloadedAudio) {
+      this.preloadedAudio.audio.playbackRate = this.rate
+    }
     this.notify()
   }
 
@@ -290,10 +294,19 @@ class SpeechService {
   }
 
   public stop(): void {
+    if (this.preloadedAudio) {
+      this.preloadedAudio.audio.pause()
+      this.preloadedAudio.audio.src = ''
+      this.preloadedAudio.audio.onended = null
+      this.preloadedAudio.audio.onerror = null
+      URL.revokeObjectURL(this.preloadedAudio.url)
+      this.preloadedAudio = null
+    }
     if (this.currentAudio) {
       this.currentAudio.pause()
       this.currentAudio.onended = null
       this.currentAudio.onerror = null
+      this.currentAudio.src = ''
       this.currentAudio = null
     }
     if (this.currentAudioUrl) {
@@ -366,7 +379,15 @@ class SpeechService {
     const cleanText = prepareTextForSpeech(markdown)
     if (!cleanText.trim()) return
 
-    this.chunks = splitTextIntoChunks(cleanText, 160)
+    const chosenURI = this.selectedVoiceURI || DEFAULT_VOICE_URI
+    const nativeMatch = this.findNativeSpeechSynthesisVoice(chosenURI)
+
+    // For native SpeechSynthesis: larger natural chunks (~900 chars) preserve intonation and rhythm without artificial pauses.
+    // For Google TTS streaming: packed sentence chunks (~160 chars) respect endpoint limits with 0ms preloaded transitions.
+    this.chunks = nativeMatch
+      ? packSentencesIntoChunks(cleanText, 900)
+      : packSentencesIntoChunks(cleanText, 160)
+
     if (this.chunks.length === 0) return
 
     this.activeId = id
@@ -426,7 +447,8 @@ class SpeechService {
   private speakChunkViaSpeechSynthesis(chunk: string, voice: SpeechSynthesisVoice) {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return
 
-    window.speechSynthesis.cancel()
+    // Do NOT call cancel() during sequential chunk playback.
+    // cancel() tears down the OS audio pipeline, causing 500-1200ms dead silence between chunks.
     const utterance = new SpeechSynthesisUtterance(chunk)
     this.currentUtterance = utterance
     utterance.voice = voice
@@ -468,15 +490,56 @@ class SpeechService {
   }
 
   private async speakChunkViaGoogleTts(chunk: string, voiceURI: string) {
+    if (!this.activeId) return
+
     let lang = 'en-US'
     if (voiceURI.startsWith('google:')) {
       lang = voiceURI.replace('google:', '').replace('-female', '').replace('-male', '')
     } else {
-      // Find language from catalog
       const found = GOOGLE_VOICES.find((v) => v.name === voiceURI || v.voiceURI === voiceURI)
       if (found) lang = found.lang
     }
 
+    // If next chunk was already preloaded into memory, play instantly with zero network pause
+    if (this.preloadedAudio && this.preloadedAudio.index === this.currentChunkIndex) {
+      const { audio, url } = this.preloadedAudio
+      this.preloadedAudio = null
+
+      if (this.currentAudioUrl) {
+        URL.revokeObjectURL(this.currentAudioUrl)
+      }
+      this.currentAudio = audio
+      this.currentAudioUrl = url
+      audio.playbackRate = this.rate
+
+      audio.onended = () => {
+        if (!this.activeId) return
+        this.currentChunkIndex++
+        void this.playCurrentChunk()
+      }
+
+      audio.onerror = (err) => {
+        console.warn('[SpeechService] Preloaded audio play error:', err)
+        if (!this.activeId) return
+        this.currentChunkIndex++
+        void this.playCurrentChunk()
+      }
+
+      try {
+        await audio.play()
+        this.isSpeakingFlag = true
+        this.isPausedFlag = false
+        this.notify()
+
+        // Kick off prefetching for subsequent chunk right away
+        void this.prefetchNextGoogleChunk(this.currentChunkIndex + 1, voiceURI)
+        return
+      } catch (err) {
+        console.warn('[SpeechService] Preloaded audio playback failed, falling back:', err)
+      }
+    }
+
+    // Direct fetch on demand if not preloaded
     const ttsUrl = `https://translate.google.com/translate_tts?ie=UTF-8&tl=${encodeURIComponent(lang)}&client=tw-ob&q=${encodeURIComponent(chunk)}`
     const blob = await fetchAudioBlob(ttsUrl)
 
@@ -519,50 +582,126 @@ class SpeechService {
       this.isSpeakingFlag = true
       this.isPausedFlag = false
       this.notify()
+
+      // Kick off prefetching for the next chunk
+      void this.prefetchNextGoogleChunk(this.currentChunkIndex + 1, voiceURI)
     } catch (playErr) {
       console.warn('[SpeechService] Audio play interrupted:', playErr)
     }
   }
+
+  private async prefetchNextGoogleChunk(index: number, voiceURI: string) {
+    if (!this.activeId || index >= this.chunks.length) return
+    const chunk = this.chunks[index]
+
+    let lang = 'en-US'
+    if (voiceURI.startsWith('google:')) {
+      lang = voiceURI.replace('google:', '').replace('-female', '').replace('-male', '')
+    } else {
+      const found = GOOGLE_VOICES.find((v) => v.name === voiceURI || v.voiceURI === voiceURI)
+      if (found) lang = found.lang
+    }
+
+    const ttsUrl = `https://translate.google.com/translate_tts?ie=UTF-8&tl=${encodeURIComponent(lang)}&client=tw-ob&q=${encodeURIComponent(chunk)}`
+    try {
+      const blob = await fetchAudioBlob(ttsUrl)
+      if (!blob || !this.activeId) return
+      if (this.currentChunkIndex >= index) return // Discard if user advanced
+
+      const url = URL.createObjectURL(blob)
+      const audio = new Audio(url)
+      audio.playbackRate = this.rate
+      audio.preload = 'auto'
+
+      if (this.preloadedAudio) {
+        URL.revokeObjectURL(this.preloadedAudio.url)
+      }
+      this.preloadedAudio = { index, audio, url }
+    } catch {
+      // Background prefetch error is non-fatal
+    }
+  }
 }
 
-function splitTextIntoChunks(text: string, maxLen = 160): string[] {
-  const rawSentences = text.split(/(?<=[.!?])\s+/)
-  const result: string[] = []
+/**
+ * Intelligent sentence and clause packing.
+ * Packs multiple sentences together up to maxLen so TTS voices speak with natural prosody
+ * and do not introduce stuttering or pauses at every full stop.
+ */
+function packSentencesIntoChunks(text: string, maxLen = 160): string[] {
+  // Split on sentence boundaries (. ! ?) followed by whitespace
+  const rawSentences = text
+    .split(/(?<=[.!?])\s+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0)
 
-  for (const s of rawSentences) {
-    const trimmed = s.trim()
-    if (!trimmed) continue
+  if (rawSentences.length === 0) return [text]
 
-    if (trimmed.length <= maxLen) {
-      result.push(trimmed)
-    } else {
-      // Split on commas or whitespace
-      const words = trimmed.split(' ')
-      let cur = ''
-      for (const w of words) {
-        if ((cur + ' ' + w).trim().length <= maxLen) {
-          cur = (cur + ' ' + w).trim()
+  const chunks: string[] = []
+  let current = ''
+
+  for (const sentence of rawSentences) {
+    if (sentence.length > maxLen) {
+      // Long sentence exceeding maxLen: flush current accumulator first
+      if (current) {
+        chunks.push(current)
+        current = ''
+      }
+      // Split sentence by punctuation clauses (, ; :) or words
+      const parts = sentence.split(/(?<=[,;:])\s+/)
+      for (const part of parts) {
+        if (part.length > maxLen) {
+          const words = part.split(/\s+/)
+          for (const word of words) {
+            if (!current) {
+              current = word
+            } else if ((current + ' ' + word).length <= maxLen) {
+              current += ' ' + word
+            } else {
+              chunks.push(current)
+              current = word
+            }
+          }
         } else {
-          if (cur) result.push(cur)
-          cur = w
+          if (!current) {
+            current = part
+          } else if ((current + ' ' + part).length <= maxLen) {
+            current += ' ' + part
+          } else {
+            chunks.push(current)
+            current = part
+          }
         }
       }
-      if (cur) result.push(cur)
+    } else {
+      // Sentence fits within maxLen: pack together with current if space permits
+      if (!current) {
+        current = sentence
+      } else if ((current + ' ' + sentence).length <= maxLen) {
+        current += ' ' + sentence
+      } else {
+        chunks.push(current)
+        current = sentence
+      }
     }
   }
 
-  return result.length > 0 ? result : [text]
+  if (current) {
+    chunks.push(current)
+  }
+
+  return chunks.length > 0 ? chunks : [text]
 }
 
 export function prepareTextForSpeech(markdown: string): string {
   let text = markdown
 
-  // 1. Remove code blocks completely (do not say "code block omitted")
-  text = text.replace(/```[\s\S]*?```/g, '. Here is a code example. ')
+  // 1. Remove code blocks completely (do not pronounce raw code syntax or backticks)
+  text = text.replace(/```[\s\S]*?```/g, ' Here is a code example. ')
 
   // 2. Remove display math blocks
-  text = text.replace(/\$\$[\s\S]*?\$\$/g, '. ')
-  text = text.replace(/\\\[[\s\S]*?\\\]/g, '. ')
+  text = text.replace(/\$\$[\s\S]*?\$\$/g, ' mathematical formula. ')
+  text = text.replace(/\\\[[\s\S]*?\\\]/g, ' mathematical formula. ')
 
   // 3. Remove inline math
   text = text.replace(/\\\([\s\S]*?\\\)/g, ' formula ')
@@ -575,21 +714,35 @@ export function prepareTextForSpeech(markdown: string): string {
   // 5. Remove HTML tags
   text = text.replace(/<[^>]*>/g, '')
 
-  // 6. Clean headings and blockquotes
+  // 6. Remove markdown table formatting (pipes and table separators)
+  text = text.replace(/^\s*\|?\s*[-:]+[-| :]*$/gm, '')
+  text = text.replace(/\|/g, ', ')
+
+  // 7. Remove markdown horizontal rules (---, ***, ___, * * *)
+  text = text.replace(/^\s*([*_\-]\s*){3,}\s*$/gm, '')
+
+  // 8. Clean headings and blockquotes
   text = text.replace(/^#{1,6}\s+/gm, '')
   text = text.replace(/^>\s*/gm, '')
 
-  // 7. Remove study callout labels / emojis so it sounds like a human speaking
-  text = text.replace(/\*\*(?:key concept|definition|theorem|principle|worked example|example|intuition|mental model|warning|caution|takeaway|key takeaway|study note):\*\*/gi, '')
+  // 9. Remove study callout labels / emojis so it sounds like a human speaking
+  text = text.replace(
+    /\*{0,3}(?:key concept|definition|theorem|principle|worked example|example|intuition|mental model|warning|caution|takeaway|key takeaway|study note)[:\s]*\*{0,3}[:\s]*/gi,
+    '',
+  )
   text = text.replace(/[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/gu, '') // Emojis
 
-  // 8. Markdown formatting: bold, italic, strikethrough, backticks
-  text = text.replace(/(\*\*|__)(.*?)\1/g, '$2')
-  text = text.replace(/(\*|_)(.*?)\1/g, '$2')
-  text = text.replace(/~~(.*?)~~/g, '$1')
-  text = text.replace(/`([^`]+)`/g, '$1')
+  // 10. Unwrap bold, italic, strikethrough, backticks across single or multiple lines
+  text = text.replace(/\*{3}([\s\S]*?)\*{3}/g, '$1')
+  text = text.replace(/_{3}([\s\S]*?)_{3}/g, '$1')
+  text = text.replace(/\*{2}([\s\S]*?)\*{2}/g, '$1')
+  text = text.replace(/_{2}([\s\S]*?)_{2}/g, '$1')
+  text = text.replace(/\*([^\n*]+)\*/g, '$1')
+  text = text.replace(/_([^\n_]+)_/g, '$1')
+  text = text.replace(/~~([\s\S]*?)~~/g, '$1')
+  text = text.replace(/`+([^`]+)`+/g, '$1')
 
-  // 9. Conversational expansions for natural speech
+  // 11. Conversational expansions for natural speech
   text = text.replace(/\be\.g\.,?\s*/gi, 'for example, ')
   text = text.replace(/\bi\.e\.,?\s*/gi, 'that is, ')
   text = text.replace(/\betc\.\s*/gi, 'etcetera. ')
@@ -599,16 +752,38 @@ export function prepareTextForSpeech(markdown: string): string {
   text = text.replace(/\s*&\s*/g, ' and ')
   text = text.replace(/(\d+)%/g, '$1 percent')
 
-  // 10. Bullets & list numbers -> clean speech flow with natural pauses
-  text = text.replace(/^[*•+-]\s+/gm, '. ')
-  text = text.replace(/^\d+[.)]\s+/gm, '. ')
+  // 12. Strip list bullet markers and numbered list markers
+  text = text.replace(/^\s*[*•+–—]\s+/gm, '')
+  text = text.replace(/^\s*\d+[.)]\s+/gm, '')
 
-  // 11. Normalize whitespace & punctuation
-  text = text.replace(/[ \t]+/g, ' ')
-  text = text.replace(/\n+/g, '. ')
+  // 13. ABSOLUTE ASTERISK STRIPPING: Eliminate ANY remaining asterisks globally
+  // This guarantees TTS engines will never speak the word "asterisk"
+  text = text.replace(/\*/g, '')
+
+  // 14. Intelligently format line transitions (titles, headings, bullet lines)
+  // Ensures titles transition into paragraphs with a natural single pause, without double dots or awkward silences
+  const rawLines = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0)
+
+  const formattedLines: string[] = []
+  for (const line of rawLines) {
+    if (/[.?!:;,—]$/.test(line)) {
+      formattedLines.push(line)
+    } else {
+      formattedLines.push(`${line}.`)
+    }
+  }
+  text = formattedLines.join(' ')
+
+  // 15. Normalize punctuation and eliminate duplicate punctuation sequences
+  text = text.replace(/([:;,—])\s*[.]+/g, '$1')
   text = text.replace(/\.{2,}/g, '.')
-  text = text.replace(/([.?!])\s*([.?!])/g, '$1')
-  text = text.replace(/\s+([.,?!])/g, '$1')
+  text = text.replace(/([.?!])\s*([.?!])+/g, '$1')
+  text = text.replace(/\s+([.,?!:;])/g, '$1')
+  text = text.replace(/\s+/g, ' ')
+  text = text.replace(/^[,.:;—\s]+/, '')
 
   return text.trim()
 }

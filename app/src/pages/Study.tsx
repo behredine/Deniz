@@ -87,8 +87,23 @@ export function StudyPage({ documentId }: { documentId: string }) {
   // conversation keeps a comfortable measure and is centred in whatever space
   // the panel has. Full screen therefore widens the surround, not the column.
   const CHAT_MAX_WIDTH = 880
-  const [panelWidth, setPanelWidth] = useState(PANEL_DEFAULT)
+  const [panelWidth, setPanelWidth] = useState(() => {
+    try {
+      const s = typeof localStorage !== 'undefined' ? localStorage.getItem('deniz_reader_panel_width') : null
+      return s ? Number.parseInt(s, 10) : PANEL_DEFAULT
+    } catch {
+      return PANEL_DEFAULT
+    }
+  })
   const [panelResizing, setPanelResizing] = useState(false)
+
+  useEffect(() => {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem('deniz_reader_panel_width', String(panelWidth))
+      }
+    } catch {}
+  }, [panelWidth])
 
   // Leave enough of the document visible that resizing never hides the text.
   const panelMax = Math.max(PANEL_MIN + 80, Math.min(1100, vw - 420))

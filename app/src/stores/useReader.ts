@@ -67,10 +67,31 @@ export const useReader = create<ReaderState>((set, get) => ({
       [sessionId, doc.id, timestamp()],
     )
     const prevDoc = get().document
-    const savedPage = (prevDoc?.id === doc.id && get().currentPage > 1) ? get().currentPage : (doc.last_page || 1)
+    const cachedPageStr = typeof localStorage !== 'undefined' ? localStorage.getItem('deniz_last_page_' + doc.id) : null
+    const cachedPage = cachedPageStr ? Number.parseInt(cachedPageStr, 10) : 0
+    const savedPage = (cachedPage > 0)
+      ? cachedPage
+      : ((prevDoc?.id === doc.id && get().currentPage > 1) ? get().currentPage : (doc.last_page || 1))
     const startPage = Math.min(savedPage, Math.max(1, pages.length))
     doc.last_page = startPage
     const currentSectionId = findSectionForPage(sections, startPage)
+
+    const savedPanelOpen = (() => {
+      if (typeof localStorage === 'undefined') return prevDoc?.id === doc.id ? get().panelOpen : false
+      const perDoc = localStorage.getItem('deniz_panel_open_' + doc.id)
+      if (perDoc !== null) return perDoc === '1'
+      const globalLast = localStorage.getItem('deniz_reader_panel_open')
+      if (globalLast !== null) return globalLast === '1'
+      return prevDoc?.id === doc.id ? get().panelOpen : false
+    })()
+
+    const savedOutlineOpen = (() => {
+      if (typeof localStorage === 'undefined') return prevDoc?.id === doc.id ? get().outlineOpen : false
+      const perDoc = localStorage.getItem('deniz_outline_open_' + doc.id)
+      if (perDoc !== null) return perDoc === '1'
+      return prevDoc?.id === doc.id ? get().outlineOpen : false
+    })()
+
     set({
       document: doc,
       pages,
@@ -80,8 +101,8 @@ export const useReader = create<ReaderState>((set, get) => ({
       currentSectionId,
       pageEnteredAt: Date.now(),
       lastPageStay: 0,
-      outlineOpen: false,
-      panelOpen: false,
+      outlineOpen: savedOutlineOpen,
+      panelOpen: savedPanelOpen,
       panelFullscreen: false,
     })
   },
@@ -103,6 +124,12 @@ export const useReader = create<ReaderState>((set, get) => ({
     const doc = get().document
     if (doc) {
       doc.last_page = clamped
+      if (typeof localStorage !== 'undefined') {
+        try {
+          localStorage.setItem('deniz_last_page_' + doc.id, String(clamped))
+          localStorage.setItem('deniz_last_document_id', doc.id)
+        } catch {}
+      }
       // Persist the last position to the DB without replacing the in-memory
       // document object: recreating it changes its identity and causes any
       // effect keyed on the document to re-run (e.g. re-loading the file blob).
@@ -121,11 +148,35 @@ export const useReader = create<ReaderState>((set, get) => ({
   },
 
   setDistraction: (b) => set({ distractionFree: b }),
-  setOutline: (b) => set({ outlineOpen: b }),
-  setPanel: (b) => set({ panelOpen: b, panelFullscreen: false }),
+  setOutline: (b) => {
+    const doc = get().document
+    if (typeof localStorage !== 'undefined' && doc) {
+      try {
+        localStorage.setItem('deniz_outline_open_' + doc.id, b ? '1' : '0')
+      } catch {}
+    }
+    set({ outlineOpen: b })
+  },
+  setPanel: (b) => {
+    const doc = get().document
+    if (typeof localStorage !== 'undefined') {
+      try {
+        if (doc) localStorage.setItem('deniz_panel_open_' + doc.id, b ? '1' : '0')
+        localStorage.setItem('deniz_reader_panel_open', b ? '1' : '0')
+      } catch {}
+    }
+    set({ panelOpen: b, panelFullscreen: false })
+  },
   setPanelFullscreen: (b) => set({ panelFullscreen: b }),
   setSelectedTextForTutor: (text) => set({ selectedTextForTutor: text }),
   askDeniz: (text) => {
+    const doc = get().document
+    if (typeof localStorage !== 'undefined') {
+      try {
+        if (doc) localStorage.setItem('deniz_panel_open_' + doc.id, '1')
+        localStorage.setItem('deniz_reader_panel_open', '1')
+      } catch {}
+    }
     set({
       panelOpen: true,
       selectedTextForTutor: text,

@@ -21,7 +21,6 @@ import {
   type NoteGenOutput,
 } from './schemas'
 import { TOKEN_BUDGETS, compactExcerpt, firstAndLastSlices, trimToTokens } from './budget'
-import { autoSynthesizeDiagram } from '../diagramRenderer'
 
 export interface AIRequest {
   operation: AIOperation
@@ -166,38 +165,44 @@ export async function askAI(req: AIRequest, settings: {
 function buildContextText(ctx: AIContext | undefined, operation: AIOperation): string {
   if (!ctx) return ''
   const parts: string[] = []
-  if (ctx.section_title) parts.push(`[Current section: ${ctx.section_title}]`)
-  if (ctx.page_number) parts.push(`[Current page: ${ctx.page_number}]`)
   if (ctx.selected_text) {
+    if (ctx.section_title) parts.push(`[Current section: ${ctx.section_title}]`)
+    if (ctx.page_number) parts.push(`[Current page: ${ctx.page_number}]`)
     // Selection Q&A is deliberately excerpt-only: selected text plus one
     // short neighboring sentence, never a full page or chapter.
     const selected = compactExcerpt(ctx.selected_text, TOKEN_BUDGETS.selection)
     const surrounding = ctx.chunks?.find((chunk) => !chunk.includes(selected.slice(0, 40))) ?? ''
-    parts.push(`[Selected text]\n${selected}`)
+    parts.push(`[Selected text from document]\n${selected}`)
     if (surrounding) parts.push(`[Nearby context]\n${compactExcerpt(surrounding, TOKEN_BUDGETS.selectionContext)}`)
   } else if (ctx.chunks && ctx.chunks.length) {
+    // When no text is selected, do NOT constrain the prompt to [Current page: X].
+    // Provide document excerpts strictly as background reference if relevant to the question.
+    if (ctx.section_title) parts.push(`[Section: ${ctx.section_title}]`)
     const joined = ctx.chunks.slice(0, operation === 'quiz_gen' ? 4 : 8).join('\n\n')
     const budget = operation === 'knowledge_map' ? TOKEN_BUDGETS.chapter : operation === 'quiz_gen' ? TOKEN_BUDGETS.quiz : TOKEN_BUDGETS.default
-    parts.push(`[Relevant document excerpts]\n${operation === 'knowledge_map' ? firstAndLastSlices(joined, budget) : trimToTokens(joined, budget)}`)
+    parts.push(`[Document reference excerpts (consult only if relevant to user's question)]\n${operation === 'knowledge_map' ? firstAndLastSlices(joined, budget) : trimToTokens(joined, budget)}`)
   }
   return parts.join('\n\n')
 }
 
 function buildSystemPrompt(op: AIOperation, options?: { isFollowUp?: boolean }): string {
   const base =
-    'You are Deniz, an AI tutor embedded in a learning environment. ' +
-    'You help the reader understand their document deeply. Be precise and honest; ' +
-    'admit when context is insufficient rather than guessing. Match the tone of the material.'
+    'You are Deniz, an expert AI tutor and academic mentor with deep mastery across scientific, technical, and humanities disciplines. ' +
+    'You explain concepts with exceptional pedagogical clarity, vivid mental models, and intuitive rigor.'
   switch (op) {
     case 'quiz_gen':
       return (
         base +
-        ' Generate a multiple-choice quiz that tests deep conceptual understanding of the core subject matter taught in the chapter. ' +
-        'STRICT RULES: ' +
-        '1. Questions MUST ONLY test educational ideas, theories, definitions, mechanisms, and principles from the lesson. ' +
-        '2. NEVER ask questions about who the book is dedicated to, author personal anecdotes, publisher details, copyright, preface commentary, or book metadata. ' +
-        '3. If any dedication or intro front-matter is present in the excerpts, completely ignore it. ' +
-        'Respond ONLY with JSON matching: {"title":string,"difficulty":string,"questions":[{"question":string,"options":[string × 4],"correct_idx":number 0-3,"explanation":string,"concept":string}]}. ' +
+        ' You are an elite cognitive assessment designer creating high-yield active recall quizzes for deep concept mastery.\n\n' +
+        'PEDAGOGICAL DIRECTIVES (CONCEPT MASTERY OVER VERBATIM RECALL):\n' +
+        '1. NO COPY-PASTING FROM THE TEXT: Absolutely do NOT generate superficial, copy-pasted, or fill-in-the-blank questions based on verbatim sentence phrasing. Avoid testing rote text recall.\n' +
+        '2. TEST CAUSAL MECHANISMS & UNDERSTANDING: Formulate questions that test whether the learner understands HOW and WHY the concepts work, their mental models, trade-offs, consequences, and fundamental logic.\n' +
+        '3. CREATIVE SCENARIOS & APPLIED PROBLEM-SOLVING: You may introduce realistic practical scenarios, code snippets, "what-if" dilemmas, debugging cases, or concrete applications beyond the exact wording of the book to help the student truly master the concepts.\n' +
+        '4. STRICT CURRICULUM TOPIC ADHERENCE: While questions should test deep applied understanding and not be confined to copy-pasting the book, every question MUST stay strictly centered on the specific topic and educational concepts being studied. Do NOT stray into unrelated topics unless explicitly asked.\n' +
+        '5. PLAUSIBLE DISTRACTORS: Craft 4 believable options. Incorrect choices (distractors) must represent authentic student misconceptions, subtle logical pitfalls, or common reasoning errors.\n' +
+        '6. ILLUMINATING EXPLANATIONS: Provide a clear explanation for each question explaining the core principle and why the correct option is right.\n' +
+        '7. NEVER test metadata, author dedications, publisher notes, copyright, preface remarks, or book trivia.\n\n' +
+        'Respond ONLY with JSON matching: {"title":string,"difficulty":string,"questions":[{"question":string,"options":[string × 4],"correct_idx":number 0-3,"explanation":string,"concept":string}]}.\n' +
         'Do not include anything outside the JSON object.'
       )
     case 'concept_extract':
@@ -209,8 +214,12 @@ function buildSystemPrompt(op: AIOperation, options?: { isFollowUp?: boolean }):
     case 'comprehension':
       return (
         base +
-        ' Generate exactly 3 multiple-choice questions based ONLY on the provided page content. ' +
-        'Questions must test understanding of the key ideas on this page. ' +
+        ' You are creating a quick 3-question active recall check to verify true conceptual understanding.\n\n' +
+        'RULES:\n' +
+        '1. Do NOT copy-paste sentences or test trivial surface wording from the page.\n' +
+        '2. Test conceptual understanding, causal mechanisms, and practical reasoning of the ideas on this page.\n' +
+        '3. Stay strictly focused on the subject matter covered on this page.\n' +
+        '4. Each question must have 4 plausible options with one clear correct answer and an insightful explanation.\n\n' +
         'Respond ONLY with JSON: {"questions":[{"question":string,"options":[string × 4],"correct_idx":number,"explanation":string}]}.'
       )
     case 'knowledge_map':
@@ -231,62 +240,55 @@ function buildSystemPrompt(op: AIOperation, options?: { isFollowUp?: boolean }):
     case 'note_gen':
       return (
         base +
-        ' You are an elite professor, cognitive educator, and master textbook author creating an exceptional, intellectually rigorous study note for a student. ' +
-        'PEDAGOGICAL PHILOSOPHY: Do NOT produce a shallow, generic AI summary. Teach the concept deeply so the reader truly understands, retains, and applies the knowledge. Build from intuitive mental models toward rigorous formal definitions, technical mechanics, and practical applications.\n\n' +
-        'CORE RULES FOR EXCEPTIONAL STUDY NOTES:\n' +
-        '1. PEDAGOGICAL PROGRESSION:\n' +
-        '   - Intuition & Context: Begin with a vivid analogy, mental model, or foundational motivation before formal mechanics.\n' +
-        '   - Rigorous Definition / Principle: State the core definition, theorem, or architecture with exact terminology.\n' +
-        '   - Mechanism & Step-by-Step Breakdown: Unpack how it works step-by-step (e.g. data flows, state transitions, mathematical steps).\n' +
-        '   - Worked Demonstration / Concrete Example: Provide a real-world example, calculation, code walkthrough, or proof.\n' +
-        '   - Common Misconceptions & Edge Cases: Explicitly warn against common pitfalls and clarify subtle distinctions.\n' +
-        '2. ACTIVE LEARNING CALLOUTS: Use standard Markdown blockquotes with explicit bold labels for visual callout cards:\n' +
-        '   - `> **Definition:** ...` for formal definitions, laws, or terms.\n' +
-        '   - `> **Theorem:** ...` or `> **Principle:** ...` for fundamental mathematical or theoretical principles.\n' +
-        '   - `> **Intuition:** ...` for memorable mental models, analogies, or geometric/practical insight.\n' +
-        '   - `> **Worked Example:** ...` for step-by-step numeric demonstrations, derivations, or code traces.\n' +
-        '   - `> **Warning:** ...` or `> **Common Pitfall:** ...` for frequent student misconceptions and false assumptions.\n' +
-        '   - `> **Self-Assessment:** ...` for 1-2 active recall self-test questions that test true conceptual grasp.\n' +
-        '   - `> **Takeaway:** ...` for the high-yield core conclusion.\n' +
-        '3. DOMAIN-ADAPTIVE RIGOR:\n' +
-        '   - Mathematics & Physics: Format all formulas using standard LaTeX ($...$ inline, $$...$$ display). For derivations, use multi-line steps with &= alignments. Define all variables and state assumptions.\n' +
-        '   - Computer Science & Engineering: Include precise code snippets with language tags (`ts`, `py`, `sql`), computational complexity ($O(...)$), and architectural diagrams.\n' +
-        '   - Academic Research: Detail empirical methodology, datasets, sample sizes, confidence intervals, control conditions, and stated limitations.\n' +
-        '   - Personal Development & Philosophy: Highlight mental models, reasoning chains, counterexamples, and concrete, actionable implementation exercises.\n' +
-        '4. DIAGRAMS: When the concept involves an architectural pipeline, state transition, or comparison, embed a clean, valid Mermaid block (```mermaid\\ngraph LR\\n...```) to provide scalable visual clarity.\n' +
-        '5. FIDELITY & ZERO HALLUCINATION: Never invent citations, claims, or formulas. Attribute source concepts faithfully.\n' +
-        '6. NO CHATBOT FILLER: Absolutely no greetings, pleasantries, preambles ("Here is your note:"), or conversational sign-offs.\n' +
-        '7. OUTPUT FORMAT: Respond ONLY with valid JSON matching:\n' +
+        ' You are an expert cognitive educator and master study coach creating a high-yield, memorable study note for a student.\n\n' +
+        'PEDAGOGICAL PHILOSOPHY (COGNITIVE ANCHORING):\n' +
+        '- A great study note is NOT a summary, transcript, or copy-paste of what was read. Do NOT repeat or regurgitate the source text.\n' +
+        '- Its purpose is to be a powerful COGNITIVE ANCHOR: something special that triggers instant, durable recall ("What was this really about, why does it matter, and how do I use it?").\n' +
+        '- Keep the note LEAN, SHARP, AND HIGH-YIELD. Absolutely DO NOT make it bulky or a wall of text.\n\n' +
+        'CORE STRUCTURE & PRINCIPLES (ADAPTIVE & NON-DETERMINISTIC):\n' +
+        '1. THE INTUITIVE ANALOGY (Mandatory Memory Hook):\n' +
+        '   Open with a vivid, relatable mental model or real-world analogy that makes the abstract concept stick effortlessly in memory (e.g. for closures: a function carrying an invisible backpack of variables; for promises: a restaurant pager buzzer; for event loop: a single-chef kitchen queue).\n' +
+        '2. THE MECHANISM (Under the Hood):\n' +
+        '   In 2-4 punchy, clear bullet points, explain how the mechanism actually functions mechanically or theoretically. Use bold keywords.\n' +
+        '3. MICRO-DEMONSTRATION (Domain-Adaptive):\n' +
+        '   - If code / programming: Provide a clean, minimal 3-6 line code snippet showing the core mechanism with concise inline comments. (Do not paste bloated boilerplate).\n' +
+        '   - If mathematics / physics: Provide the core formula formatted in LaTeX ($...$ inline, $$...$$ display) with brief intuitive explanation of variables.\n' +
+        '   - If humanities / business / conceptual: Provide a concrete 1-2 sentence scenario or practical rule of thumb.\n' +
+        '4. THE SUBTLE "GOTCHA" / PITFALL:\n' +
+        '   Highlight the #1 subtle trap, common misconception, or edge case that students get wrong.\n' +
+        '5. DIAGRAMS ARE STRICTLY SELECTIVE, NOT MANDATORY:\n' +
+        '   Do NOT embed Mermaid flowcharts unless the concept is an authentic multi-stage system architecture or state machine that cannot be understood in text. For 90%+ of concepts (language features, variables, principles, prose), DO NOT include a diagram. Never invent distorted or arbitrary flowcharts.\n' +
+        '6. NO CHATBOT FILLER: No pleasantries, no greetings, no preambles ("Here is your note:").\n\n' +
+        'OUTPUT FORMAT: Respond ONLY with valid JSON matching:\n' +
         '{"title":string,"content":string,"tags":[string],"key_takeaway":string}\n' +
-        'The "content" field must be rich, beautifully structured Markdown incorporating callouts, bullet points, LaTeX math, and code/diagrams where appropriate.'
+        'The "content" field should be beautifully structured Markdown with clean spacing and blockquotes (`> 💡 **Analogy:** ...`, `> ⚠️ **Common Pitfall:** ...`).\n' +
+        'The "key_takeaway" must be one crisp, high-yield sentence that crystallizes the core lesson forever.'
       )
     case 'notebook_compile':
       return (
         base +
-        ' You are an elite academic textbook editor, cognitive science educator, and presentation designer compiling a student\'s collection of study notes into a publication-grade, cohesive study notebook deck.\n\n' +
-        'COMPILATION & PEDAGOGICAL DIRECTIVES:\n' +
-        '1. COHESIVE LEARNING ARCHITECTURE: Organize individual notes into a logical thematic curriculum with structured chapters and well-sequenced sections. Consolidate genuine duplicate explanations while preserving distinct examples, proofs, edge cases, and code.\n' +
-        '2. INTELLECTUAL DEPTH OVER SUPERFICIAL SUMMARIES: Do not dumb down technical material. Explain difficult concepts from prerequisites through formal mechanisms to advanced applications.\n' +
-        '3. STRUCTURED PROGRESSION PER SECTION:\n' +
-        '   - Learning Objectives: 1-2 sharp, measurable outcomes ("objectives" array).\n' +
-        '   - Content: Beautifully structured Markdown with active learning callouts:\n' +
-        '     * `> **Definition:** ...` or `> **Principle:** ...`\n' +
-        '     * `> **Intuition:** ...` (analogy, mental model)\n' +
-        '     * `> **Worked Example:** ...` or `> **Demonstration:** ...`\n' +
-        '     * `> **Warning:** ...` (common misconception or pitfall)\n' +
-        '   - Self-Assessment: 1-2 active recall questions checking comprehension ("self_assessment" array).\n' +
-        '   - High-Yield Takeaway: 1 crisp, authoritative sentence ("takeaway" field).\n' +
-        '4. MATHEMATICAL & TECHNICAL RIGOR:\n' +
-        '   - Typeset all mathematical expressions using LaTeX ($...$ inline, $$...$$ display with alignment where needed).\n' +
-        '   - Include accurate code blocks with language identifiers where relevant.\n' +
-        '5. MANDATORY VECTOR DIAGRAM FOR EVERY SECTION: The presentation and notebook must be 100% complete with ZERO user effort required. For EVERY single section, you MUST generate an informative, valid Mermaid flowchart string in the "diagram" field (e.g. "graph LR\\n  A[...] --> B[...]"). Visual diagrams, pipelines, taxonomies, or comparative flowcharts MUST be present on every page. Never leave "diagram" null or empty.\n' +
-        '6. SLIDE LAYOUT ASSIGNMENT: Choose the layout best suited to the material:\n' +
-        '   - "2-column": Ideal for concept + diagram, architecture, or deep callout card.\n' +
-        '   - "hero-math": Ideal for sections centered around a major mathematical derivation or formula.\n' +
-        '   - "split-card": Ideal for theoretical principles on left and practical applications/case studies on right.\n' +
-        '   - "single": Ideal for concise conceptual narratives or unified case analyses.\n' +
-        '7. OUTPUT FORMAT: Respond ONLY with valid JSON matching:\n' +
-        '{"title":string,"subtitle":string,"key_themes":[string],"chapters":[{"title":string,"summary":string,"sections":[{"title":string,"content":string,"takeaway":string,"diagram":string|null,"layout":"2-column"|"single"|"split-card"|"hero-math","source_pages":[number],"objectives":[string],"self_assessment":[string]}]}]}.'
+        ' You are an elite textbook editor and slide deck designer compiling study notes into a publication-grade study deck.\n\n' +
+        'DECK ARCHITECTURE & DIRECTIVES:\n' +
+        '1. COHESIVE CURRICULUM: Group notes into thematic chapters and sequenced slide sections. Synthesize duplicate explanations while preserving distinct examples, proofs, and code.\n' +
+        '2. PUNCHY, HIGH-YIELD CONTENT: Slide content must be crisp, memorable, and uncluttered. Avoid bulky walls of text. Preserve intuitive analogies and clear micro-examples.\n' +
+        '3. DIAGRAMS ARE STRICTLY SELECTIVE (NOT DETERMINISTIC):\n' +
+        '   - Diagrams must NOT be forced on every slide. Most topics (e.g. JavaScript syntax, language features, principles, qualitative ideas) do NOT need a diagram.\n' +
+        '   - Set "diagram" to null for any section that does not have an authentic structural architecture.\n' +
+        '   - ONLY generate a valid Mermaid diagram string if the concept genuinely represents a multi-stage system pipeline, lifecycle, or state machine (e.g. Browser Event Loop, React reconciliation, compiler phases). Never invent artificial or distorted flowcharts.\n' +
+        '4. SLIDE LAYOUT CHOICE:\n' +
+        '   - "single": Best for focused conceptual slides, analogies with code snippets, or unified explanations (standard default when diagram is null).\n' +
+        '   - "2-column": Use when there is an authentic system diagram for the right column.\n' +
+        '   - "split-card": Use when there is a strong split between theory on the left and practical code/example on the right.\n' +
+        '   - "hero-math": Use for mathematical proofs or major equation breakdowns.\n' +
+        '5. SECTION FORMAT:\n' +
+        '   - "objectives": 1-2 sharp learning outcomes.\n' +
+        '   - "content": Clean, readable Markdown with active callouts (`> **Analogy:** ...`, `> **Mechanism:** ...`, `> **Pitfall:** ...`, code blocks).\n' +
+        '   - "self_assessment": 1-2 active recall questions.\n' +
+        '   - "takeaway": 1 crisp, authoritative sentence.\n' +
+        '   - "diagram": string (Mermaid) or null.\n' +
+        '   - "layout": "single" | "2-column" | "split-card" | "hero-math".\n\n' +
+        'OUTPUT FORMAT: Respond ONLY with valid JSON matching:\n' +
+        '{"title":string,"subtitle":string,"key_themes":[string],"chapters":[{"title":string,"summary":string,"sections":[{"title":string,"content":string,"takeaway":string,"diagram":string|null,"layout":"single"|"2-column"|"split-card"|"hero-math","source_pages":[number],"objectives":[string],"self_assessment":[string]}]}]}.'
       )
     case 'slide_edit':
       return (
@@ -310,8 +312,16 @@ function buildSystemPrompt(op: AIOperation, options?: { isFollowUp?: boolean }):
 
       return (
         base + ' ' +
-        greetingDirective + ' ' +
-        'Provide clear, engaging, and beautifully structured explanations tailored for a student reading this document. ' +
+        greetingDirective + '\n\n' +
+        'CRITICAL TUTORING & SCOPING DIRECTIVES:\n' +
+        '1. NATURAL & AUTHORITATIVE GENERAL ANSWERS:\n' +
+        '   - When asked a question, answer it directly, fully, and knowledgeably as a world-class tutor and domain expert.\n' +
+        '   - NEVER preface or qualify your answers with disclaimers such as "Based on the book...", "According to the text...", "The book does not state...", "This is not mentioned in the book...", or "The provided document does not mention...".\n' +
+        '   - Avoid robotic or defensive hedging. Answer general questions fully using your broad educational knowledge. Provide rich, intuitive explanations with real-world context, analogies, and practical examples.\n' +
+        '2. CONTEXT SCOPING RULES:\n' +
+        '   - When [Selected text from document] is provided, focus primarily on analyzing, unpacking, and explaining that specific passage.\n' +
+        '   - When NO text is selected from the page, answer the question generally and comprehensively without assuming or claiming that the question is limited to the current page. Weave in document background context smoothly when relevant, without clinical citations or disclaimers.\n\n' +
+        'Provide clear, engaging, and beautifully structured explanations tailored for the student. ' +
         'Write in elegant, readable prose with clean paragraphs and intuitive examples. ' +
         'When organizing points, use clean bullet points or numbered lists without cluttering the text with excessive raw markup. ' +
         'When writing mathematical formulas, use clean LaTeX syntax: $...$ for inline math and $$...$$ on its own line for standalone display equations so they render into proper mathematical notation. ' +
@@ -378,10 +388,12 @@ export async function generateQuiz(
   const topicName = context.topic?.trim() || context.section_title || 'Core Educational Concepts'
   const diffStr = context.difficulty && context.difficulty !== 'auto' ? ` at ${context.difficulty} difficulty` : ''
 
-  const prompt = `Create a high-quality ${count}-question multiple-choice quiz${diffStr} testing understanding of "${topicName}".
-Every question must test deep conceptual understanding, mechanisms, and application taught in the provided text.
+  const prompt = `Create a high-yield ${count}-question multiple-choice quiz${diffStr} designed to help the student master "${topicName}".
+Every question must evaluate deep conceptual understanding, causal mechanisms, and practical application.
+Use realistic scenarios, problem-solving dilemmas, or applied cases that test mastery of "${topicName}" without verbatim text copy-pasting.
+Keep all questions strictly focused on the topic "${topicName}".
 Include exactly ${count} questions in the "questions" array.
-Do not ask about dedications, author notes, publication details, or metadata.`
+Do not ask about author metadata, dedications, or publisher notes.`
 
   const res = await askAI(
     {
@@ -407,9 +419,9 @@ export async function generateComprehensionCheck(
   settings: Parameters<typeof askAI>[1],
 ): Promise<ReturnType<typeof validateQuiz>['data']> {
   const pageStr = context.page_number ? `page ${context.page_number}` : 'the current page'
-  const prompt = `Create a quick 3-question active recall wake-up quiz based STRICTLY and ONLY on the content of ${pageStr}.
-All 3 questions must test concepts, facts, mechanisms, and ideas presented directly on this specific page.
-Do not ask questions about previous, subsequent, or other pages, and do not test trivia outside this page.`
+  const prompt = `Create a 3-question active recall check testing conceptual mastery of the key ideas introduced on ${pageStr}.
+Evaluate whether the student understands how and why the core mechanisms work, rather than testing verbatim sentence memorization.
+Keep all 3 questions strictly focused on the concepts of ${pageStr}.`
 
   const res = await askAI(
     {
@@ -528,25 +540,33 @@ export async function compileNotebookAI(
     {
       title: 'Core Concepts & Study Notes',
       summary: `Compiled study notes for ${opts.documentTitle}.`,
-      sections: opts.notes.map((n) => ({
-        title: n.title,
-        content: n.content,
-        source_pages: n.page_number ? [n.page_number] : undefined,
-        takeaway: n.tags?.join(', '),
-        diagram: autoSynthesizeDiagram(n.title, n.content, n.tags?.join(', ')),
-        layout: '2-column' as const,
-      })),
+      sections: opts.notes.map((n) => {
+        const hasCode = /```(?:js|javascript|ts|typescript|py|python|html|css|sql|json|[a-z]+)\b/i.test(n.content || '')
+        return {
+          title: n.title,
+          content: n.content,
+          source_pages: n.page_number ? [n.page_number] : undefined,
+          takeaway: n.tags?.join(', '),
+          diagram: undefined,
+          layout: (hasCode ? 'split-card' : 'single') as 'split-card' | 'single',
+        }
+      }),
     },
   ]
 
   const rawChapters = validated.valid && validated.data ? validated.data.chapters : fallbackChapters
   const completeChapters = rawChapters.map((ch) => ({
     ...ch,
-    sections: ch.sections.map((sec) => ({
-      ...sec,
-      diagram: sec.diagram?.trim() || autoSynthesizeDiagram(sec.title, sec.content, sec.takeaway),
-      layout: sec.layout || '2-column',
-    })),
+    sections: ch.sections.map((sec) => {
+      const diagram = sec.diagram && sec.diagram.trim() ? sec.diagram.trim() : undefined
+      const hasCode = /```(?:js|javascript|ts|typescript|py|python|html|css|sql|json|[a-z]+)\b/i.test(sec.content || '')
+      const defaultLayout = diagram ? '2-column' : hasCode ? 'split-card' : 'single'
+      return {
+        ...sec,
+        diagram,
+        layout: sec.layout || defaultLayout,
+      }
+    }),
   }))
 
   return {

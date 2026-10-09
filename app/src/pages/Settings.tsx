@@ -511,7 +511,7 @@ export function SettingsPage() {
                             : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700',
                         )}
                       >
-                        {r}x {r === 1.25 ? '· Natural' : r === 1.0 ? '· Normal' : r === 1.5 ? '· Fast' : r === 2.0 ? '· Turbo' : ''}
+                        {r}x {r === 1.25 ? '· Natural' : r === 1.0 ? '· Normal' : r === 1.5 ? '· Fast' : r === 1.75 ? '· Faster' : r >= 2.0 ? '· Turbo' : ''}
                       </button>
                     )
                   })}
