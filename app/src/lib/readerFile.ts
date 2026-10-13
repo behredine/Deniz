@@ -12,6 +12,42 @@ export async function storeFileBlob(docId: string, blob: Blob | ArrayBuffer): Pr
   await blobStore.setItem(`blob:${docId}`, data)
 }
 
+async function readNativePathBytes(filePath: string): Promise<ArrayBuffer | null> {
+  const mod = await import('./platform')
+  if ((await mod.detectPlatform()) === 'tauri') {
+    try {
+      const core = await import('@tauri-apps/api/core')
+      const raw = await core.invoke<number[] | Uint8Array>('read_local_file_bytes', { path: filePath })
+      if (raw) {
+        const view = raw instanceof Uint8Array ? raw : new Uint8Array(raw)
+        return view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength) as ArrayBuffer
+      }
+    } catch {
+      /* fallback to plugin-fs */
+    }
+    try {
+      const fs = await import('@tauri-apps/plugin-fs')
+      const bytes = await fs.readFile(filePath)
+      if (bytes) {
+        const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes as ArrayBufferLike)
+        return view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength) as ArrayBuffer
+      }
+    } catch {
+      /* noop */
+    }
+  } else {
+    try {
+      const res = await fetch(`/__deniz_local_file?path=${encodeURIComponent(filePath)}`)
+      if (res.ok) {
+        return await res.arrayBuffer()
+      }
+    } catch {
+      /* noop */
+    }
+  }
+  return null
+}
+
 export async function getDocumentFile(doc: Document): Promise<string | null> {
   // PDF rendering needs a URL. First try stored blob, then file path.
   try {
@@ -23,27 +59,21 @@ export async function getDocumentFile(doc: Document): Promise<string | null> {
   } catch {
     /* fall to path */
   }
-  if (doc.file_path && doc.file_path.startsWith('blob:') || (doc.file_path.startsWith('http') && doc.format === 'pdf')) {
+  if (doc.file_path && (doc.file_path.startsWith('blob:') || (doc.file_path.startsWith('http') && doc.format === 'pdf'))) {
     return doc.file_path
   }
   if (doc.file_path) {
-    try {
-      const mod = await import('./platform')
-      if ((await mod.detectPlatform()) === 'tauri') {
-        const fs = await import('@tauri-apps/plugin-fs')
-        const bytes = await fs.readFile(doc.file_path)
-        const blob = new Blob([bytes], { type: mimeFor(doc.format) })
-        return URL.createObjectURL(blob)
-      }
-    } catch {
-      /* noop */
+    const buf = await readNativePathBytes(doc.file_path)
+    if (buf) {
+      const blob = new Blob([buf], { type: mimeFor(doc.format) })
+      return URL.createObjectURL(blob)
     }
   }
   return null
 }
 
 export async function getStoredFileBuffer(doc: Document): Promise<ArrayBuffer | null> {
-  // Raw bytes of the imported file, used to re-parse a document's structure.
+  // Raw bytes of the imported file, used to parse a document's pages and chunks.
   try {
     const buf = (await blobStore.getItem<ArrayBuffer>(`blob:${doc.id}`)) as ArrayBuffer | null
     if (buf) return buf
@@ -51,21 +81,7 @@ export async function getStoredFileBuffer(doc: Document): Promise<ArrayBuffer | 
     /* fall through */
   }
   if (doc.file_path && !doc.file_path.startsWith('blob:') && !doc.file_path.startsWith('http')) {
-    try {
-      const mod = await import('./platform')
-      if ((await mod.detectPlatform()) === 'tauri') {
-        const fs = await import('@tauri-apps/plugin-fs')
-        const bytes = await fs.readFile(doc.file_path)
-        if (bytes) {
-          // fs.readFile may hand back a view over a larger buffer, so copy the
-          // exact range into a standalone ArrayBuffer.
-          const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes as ArrayBufferLike)
-          return view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength) as ArrayBuffer
-        }
-      }
-    } catch {
-      /* noop */
-    }
+    return await readNativePathBytes(doc.file_path)
   }
   return null
 }

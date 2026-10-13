@@ -53,13 +53,16 @@ const GOOGLE_URL = 'https://generativelanguage.googleapis.com/v1beta'
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1'
 const GROQ_URL = 'https://api.groq.com/openai/v1'
 
-// gemini-2.5-flash-lite and gemini-3.1-flash-lite-preview deliver instantaneous (<1.5s)
-// response times with generous 1500 RPD free quotas, preventing 429 quota exhaustion.
+// Verified active free-tier models, each with its own independent daily quota pool.
 const GOOGLE_MODEL = 'gemini-2.5-flash-lite'
 const GOOGLE_FALLBACK_MODELS = [
   'gemini-2.5-flash-lite',
-  'gemini-3.1-flash-lite-preview',
+  'gemini-3.1-flash-lite',
+  'gemini-3.5-flash-lite',
+  'gemini-flash-lite-latest',
+  'gemini-3.7-flash',
   'gemini-3.8-flash',
+  'gemini-3-flash-preview',
   'gemini-flash-latest',
 ]
 
@@ -372,35 +375,46 @@ export async function createProvider(p: AIProvider): Promise<ProviderClient> {
         }
       }
 
+      if (opts.model && opts.model.startsWith('pollinations:')) {
+        try {
+          return await pollinationsChat(messages, opts, started)
+        } catch (pollErr) {
+          console.warn('[AI Failover] Pollinations free model fallback to Gemini chain:', pollErr)
+          if (p.kind !== 'google' && !isDefaultAIProvider(p)) {
+            throw pollErr
+          }
+        }
+      }
+
       if (p.kind === 'google') {
         const system = messages.find((m) => m.role === 'system')?.content
         const answerBudget = opts.maxTokens ?? 4096
-        const generationConfig: Record<string, unknown> = {
-          temperature: opts.temperature ?? 0.7,
-          maxOutputTokens: answerBudget,
-          // Gemini 2.x/3.x generate internal thinking tokens by default unless thinkingBudget is 0.
-          // Disabling thinking overhead delivers instant <1s responses and prevents 15-45s delays.
-          thinkingConfig: { thinkingBudget: 0 },
-        }
-        if (opts.jsonMode) {
-          generationConfig.responseMimeType = 'application/json'
-        }
-        const body: Record<string, unknown> = {
-          contents: messages
-            .filter((m) => m.role !== 'system')
-            .map((m) => ({
-              role: m.role === 'assistant' ? 'model' : 'user',
-              parts: [{ text: m.content }],
-            })),
-          generationConfig,
-        }
-        if (system) body.systemInstruction = { parts: [{ text: system }] }
 
         let lastError = ''
         const perAttemptTimeout = opts.timeoutMs ?? 18000
-        const chain = googleModelChain(opts.model)
+        const chain = googleModelChain(opts.model?.startsWith('pollinations:') ? GOOGLE_MODEL : opts.model)
 
         for (const model of chain) {
+          const supportsThinkingConfig = !model.includes('3.5-flash-lite') && !model.startsWith('gemma')
+          const generationConfig: Record<string, unknown> = {
+            temperature: opts.temperature ?? 0.7,
+            maxOutputTokens: answerBudget,
+            ...(supportsThinkingConfig ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+          }
+          if (opts.jsonMode) {
+            generationConfig.responseMimeType = 'application/json'
+          }
+          const body: Record<string, unknown> = {
+            contents: messages
+              .filter((m) => m.role !== 'system')
+              .map((m) => ({
+                role: m.role === 'assistant' ? 'model' : 'user',
+                parts: [{ text: m.content }],
+              })),
+            generationConfig,
+          }
+          if (system) body.systemInstruction = { parts: [{ text: system }] }
+
           try {
             const res = await networkFetch(`${base}/models/${model}:generateContent`, {
               method: 'POST',
@@ -444,6 +458,12 @@ export async function createProvider(p: AIProvider): Promise<ProviderClient> {
             lastError = fetchErr instanceof Error ? fetchErr.message : String(fetchErr)
             console.warn(`[AI Failover] Request to model ${model} failed (${lastError}). Seamlessly trying next model in chain...`)
           }
+        }
+        // Final fallback to Pollinations Free OpenAI if all Google models in chain were exhausted
+        try {
+          return await pollinationsChat(messages, { ...opts, model: 'pollinations:openai' }, started)
+        } catch {
+          // ignore and throw original error
         }
         throw new Error(lastError || 'All Gemini models in fallback chain were unavailable')
       }
@@ -638,16 +658,86 @@ export function isModelHealthy(model: string): boolean {
   return false
 }
 
+let lastPollinationsCallAt = 0
+
+async function pollinationsChat(
+  messages: ChatMessage[],
+  opts: ChatOptions,
+  started: number,
+): Promise<ChatResult> {
+  const subModel = (opts.model || 'pollinations:openai').replace(/^pollinations:/, '') || 'openai'
+  // Pollinations anonymous endpoint enforces a ~4.5s spacing between requests per IP.
+  const elapsed = Date.now() - lastPollinationsCallAt
+  if (lastPollinationsCallAt > 0 && elapsed < 4600) {
+    await new Promise((r) => setTimeout(r, 4600 - elapsed))
+  }
+  lastPollinationsCallAt = Date.now()
+
+  const body: Record<string, unknown> = {
+    model: subModel,
+    messages,
+    temperature: opts.temperature ?? 0.7,
+    seed: Math.floor(Math.random() * 100000),
+  }
+  if (opts.jsonMode) {
+    body.jsonMode = true
+  }
+
+  const attempt = async () => {
+    const res = await networkFetch(
+      'https://text.pollinations.ai/',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      },
+      opts.timeoutMs ?? 25000,
+    )
+    if (!res.ok) {
+      throw new Error(`Pollinations HTTP ${res.status}`)
+    }
+    return await res.text()
+  }
+
+  let text: string
+  try {
+    text = await attempt()
+  } catch {
+    // Wait once for cooldown and retry
+    await new Promise((r) => setTimeout(r, 4800))
+    lastPollinationsCallAt = Date.now()
+    text = await attempt()
+  }
+
+  if (opts.onDelta && text) {
+    opts.onDelta(text)
+  }
+
+  return {
+    text,
+    model: `pollinations:${subModel}`,
+    provider: 'openai',
+    tokensIn: countTokens(messages.map((m) => m.content).join(' ')),
+    tokensOut: countTokens(text),
+    cached: false,
+    latencyMs: Date.now() - started,
+  }
+}
+
 function normalizeGoogleModel(model: string): string {
   const stripped = model.trim().replace(/^models\//, '')
   if (
+    stripped === 'auto' ||
     stripped === 'gemini-2.5-flash' ||
-    stripped === 'gemini-2.5-flash-lite' ||
     stripped === 'gemini-1.5-flash' ||
     stripped === 'gemini-1.5-pro' ||
-    stripped === 'gemini-2.0-flash'
+    stripped === 'gemini-2.0-flash' ||
+    stripped === 'gemini-2.0-flash-lite'
   ) {
     return GOOGLE_MODEL
+  }
+  if (!stripped.startsWith('gemini-') && !stripped.startsWith('gemma-')) {
+    return 'gemini-3.5-flash-lite'
   }
   return stripped || GOOGLE_MODEL
 }
@@ -666,7 +756,7 @@ function googleModelChain(model: string): string[] {
 // quota is spent, and 500/502/503/504 under load. All are worth an immediate retry on a
 // different model in the fallback chain.
 function isRetryableGoogleStatus(status: number, message?: string): boolean {
-  if (status === 404 || status === 429 || status === 500 || status === 502 || status === 503 || status === 504) return true
+  if (status === 400 || status === 404 || status === 429 || status === 500 || status === 502 || status === 503 || status === 504) return true
   if (message) {
     const lower = message.toLowerCase()
     if (
@@ -688,12 +778,143 @@ function isRetryableGoogleStatus(status: number, message?: string): boolean {
   return false
 }
 
+export interface SelectableAIModel {
+  id: string
+  label: string
+  shortLabel: string
+  family: 'auto' | 'free-non-gemini' | 'gemini-free' | 'groq-openrouter'
+  badge: string
+  description: string
+}
+
+export const SELECTABLE_AI_MODELS: SelectableAIModel[] = [
+  {
+    id: 'auto',
+    label: 'Auto (Smart Router)',
+    shortLabel: 'Auto',
+    family: 'auto',
+    badge: 'Recommended',
+    description: 'Automatically picks the fastest healthy model with instant quota failover',
+  },
+  {
+    id: 'pollinations:openai',
+    label: 'GPT-OSS 20B (OpenAI Free)',
+    shortLabel: 'GPT-OSS 20B',
+    family: 'free-non-gemini',
+    badge: 'Free · Non-Gemini',
+    description: 'OpenAI-compatible 20B reasoning model with free usage outside Gemini quotas',
+  },
+  {
+    id: 'pollinations:openai-fast',
+    label: 'GPT-OSS Fast (OpenAI Free)',
+    shortLabel: 'GPT-OSS Fast',
+    family: 'free-non-gemini',
+    badge: 'Free · Fast',
+    description: 'Low-latency OpenAI-compatible free model for quick explanations',
+  },
+  {
+    id: 'gemini-3.5-flash-lite',
+    label: 'Gemini 3.5 Flash-Lite',
+    shortLabel: 'Gemini 3.5 Lite',
+    family: 'gemini-free',
+    badge: 'Free · High Quota',
+    description: 'Ultra-fast 3.5 Lite model with its own dedicated 1,500 req/day free pool',
+  },
+  {
+    id: 'gemini-3.1-flash-lite',
+    label: 'Gemini 3.1 Flash-Lite',
+    shortLabel: 'Gemini 3.1 Lite',
+    family: 'gemini-free',
+    badge: 'Free · High Quota',
+    description: 'Lightweight 3.1 Flash model with separate daily free quota',
+  },
+  {
+    id: 'gemini-2.5-flash-lite',
+    label: 'Gemini 2.5 Flash-Lite',
+    shortLabel: 'Gemini 2.5 Lite',
+    family: 'gemini-free',
+    badge: 'Free · Instant',
+    description: 'Sub-second responses with 1,500 req/day free usage',
+  },
+  {
+    id: 'gemini-3.8-flash',
+    label: 'Gemini 3.8 Flash',
+    shortLabel: 'Gemini 3.8 Flash',
+    family: 'gemini-free',
+    badge: 'Free · Smartest',
+    description: 'Flagship Flash 3.8 model for deep derivations, math, and technical synthesis',
+  },
+  {
+    id: 'gemini-3.7-flash',
+    label: 'Gemini 3.7 Flash',
+    shortLabel: 'Gemini 3.7 Flash',
+    family: 'gemini-free',
+    badge: 'Free · Reasoning',
+    description: 'Balanced reasoning model with separate free quota bucket',
+  },
+  {
+    id: 'gemini-3-flash-preview',
+    label: 'Gemini 3.0 Flash',
+    shortLabel: 'Gemini 3.0 Flash',
+    family: 'gemini-free',
+    badge: 'Free · Fast',
+    description: 'High-speed multi-disciplinary Flash model',
+  },
+  {
+    id: 'gemini-flash-lite-latest',
+    label: 'Gemini Flash-Lite Latest',
+    shortLabel: 'Flash-Lite Latest',
+    family: 'gemini-free',
+    badge: 'Free · Extra Pool',
+    description: 'Rolling latest Flash-Lite endpoint for extra daily free capacity',
+  },
+  {
+    id: 'llama-3.3-70b-versatile',
+    label: 'Llama 3.3 70B (Groq / OpenRouter)',
+    shortLabel: 'Llama 3.3 70B',
+    family: 'groq-openrouter',
+    badge: '14.4k/day Free Key',
+    description: 'Meta Llama 3.3 70B (uses Groq/OpenRouter key if configured, or auto-routes)',
+  },
+  {
+    id: 'deepseek/deepseek-chat-v3-0324:free',
+    label: 'DeepSeek V3 (OpenRouter Free)',
+    shortLabel: 'DeepSeek V3',
+    family: 'groq-openrouter',
+    badge: 'OpenRouter Free',
+    description: 'DeepSeek V3 685B MoE (uses OpenRouter key if configured, or auto-routes)',
+  },
+]
 
 // ── Model registry ──────────────────────────────────────────────
 // These are routing defaults, kept in the registry so they can be
 // changed without code changes.
 
 export const MODEL_REGISTRY: ModelCapability[] = [
+  {
+    id: 'pollinations-openai',
+    model: 'pollinations:openai',
+    provider: 'google',
+    context_window: 128000,
+    max_output: 8192,
+    cost_per_mtok_in: 0,
+    cost_per_mtok_out: 0,
+    quality: 4,
+    speed: 4,
+    capabilities: ['chat', 'reasoning', 'structured'],
+  },
+  {
+    id: 'pollinations-openai-fast',
+    model: 'pollinations:openai-fast',
+    provider: 'google',
+    context_window: 128000,
+    max_output: 8192,
+    cost_per_mtok_in: 0,
+    cost_per_mtok_out: 0,
+    quality: 4,
+    speed: 5,
+    capabilities: ['chat', 'structured'],
+  },
   {
     id: 'openai-gpt-4o-mini',
     model: 'gpt-4o-mini',
@@ -767,6 +988,66 @@ export const MODEL_REGISTRY: ModelCapability[] = [
     capabilities: ['chat', 'structured'],
   },
   {
+    id: 'google-flash-lite-3-1-std',
+    model: 'gemini-3.1-flash-lite',
+    provider: 'google',
+    context_window: 1000000,
+    max_output: 65536,
+    cost_per_mtok_in: 0.1,
+    cost_per_mtok_out: 0.4,
+    quality: 4,
+    speed: 5,
+    capabilities: ['chat', 'structured'],
+  },
+  {
+    id: 'google-flash-lite-3-5',
+    model: 'gemini-3.5-flash-lite',
+    provider: 'google',
+    context_window: 1000000,
+    max_output: 65536,
+    cost_per_mtok_in: 0.1,
+    cost_per_mtok_out: 0.4,
+    quality: 4,
+    speed: 5,
+    capabilities: ['chat', 'structured'],
+  },
+  {
+    id: 'google-flash-3-7',
+    model: 'gemini-3.7-flash',
+    provider: 'google',
+    context_window: 1000000,
+    max_output: 65536,
+    cost_per_mtok_in: 0.25,
+    cost_per_mtok_out: 1.0,
+    quality: 5,
+    speed: 4,
+    capabilities: ['chat', 'reasoning', 'structured'],
+  },
+  {
+    id: 'google-flash-3-0-preview',
+    model: 'gemini-3-flash-preview',
+    provider: 'google',
+    context_window: 1000000,
+    max_output: 65536,
+    cost_per_mtok_in: 0.2,
+    cost_per_mtok_out: 0.8,
+    quality: 4,
+    speed: 5,
+    capabilities: ['chat', 'reasoning', 'structured'],
+  },
+  {
+    id: 'google-flash-lite-latest',
+    model: 'gemini-flash-lite-latest',
+    provider: 'google',
+    context_window: 1000000,
+    max_output: 65536,
+    cost_per_mtok_in: 0.1,
+    cost_per_mtok_out: 0.4,
+    quality: 4,
+    speed: 5,
+    capabilities: ['chat', 'structured'],
+  },
+  {
     id: 'google-flash-lite-3-1',
     model: 'gemini-3.1-flash-lite-preview',
     provider: 'google',
@@ -801,6 +1082,18 @@ export const MODEL_REGISTRY: ModelCapability[] = [
     quality: 4,
     speed: 5,
     capabilities: ['chat', 'structured'],
+  },
+  {
+    id: 'openrouter-deepseek-free',
+    model: 'deepseek/deepseek-chat-v3-0324:free',
+    provider: 'openrouter',
+    context_window: 128000,
+    max_output: 16384,
+    cost_per_mtok_in: 0,
+    cost_per_mtok_out: 0,
+    quality: 5,
+    speed: 4,
+    capabilities: ['chat', 'reasoning', 'structured'],
   },
   {
     id: 'groq-llama',

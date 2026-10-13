@@ -1,0 +1,11 @@
+{
+  "version": "1.0.4",
+  "notes": "Deniz v1.0.4: Academic-grade study notebook typesetting with zero-orphan pagination, Refactoring UI visual hierarchy, differentiated cognitive pedagogical callouts, automated local document discovery, model selector in chat, and flicker-free PDF loading.",
+  "pub_date": "2026-10-13T08:40:08Z",
+  "platforms": {
+    "windows-x86_64": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTTnMxY0FZWVFlcytrNUFFcWNDa2pwamJ5M3o1WGJjZTdtTVRuOWFheDVFNEJDVHY0T0JmWWRoR2hrRlRMOFpWUzFqNmxjYTR0WTdMTnQ3bjd5L0gzU2dsSnpiQ0s0ZXdJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzkxODgxMDY2CWZpbGU6RGVuaXpfMS4wLjRfeDY0LXNldHVwLmV4ZQo1czBzcEtLZnZBVGlVYmxQcDNxQ1VyelNHM1BTQmgvdTMweUNDdHo5T2tMZTBXMFFSMEx3bld5Z2NUc3BWQXFpanVWTGRtL3VOVzdUQ05HY29pd0hCdz09Cg==",
+      "url": "https://github.com/behredine/deniz-release/releases/download/v1.0.4/Deniz_1.0.4_x64-setup.exe"
+    }
+  }
+}

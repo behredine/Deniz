@@ -3,6 +3,7 @@
 // > keyword matches > semantic neighbors. Computes locally — no AI calls.
 
 import { queryAll } from './db'
+import { ensureDocumentIndexedById } from './importer'
 import type { DocumentChunk, DocumentSection } from '../types'
 
 export interface RetrievedContext {
@@ -36,6 +37,7 @@ export async function retrieveNodeContext(opts: {
   query?: string
   maxPages?: number
 }): Promise<NodeContext> {
+  await ensureDocumentIndexedById(opts.documentId)
   const limit = opts.maxPages ?? 12
 
   // An entry whose structure came from the AI's knowledge of the book has no
@@ -114,6 +116,7 @@ export async function retrieveContext(opts: {
   maxChunks?: number
   query?: string
 }): Promise<RetrievedContext> {
+  await ensureDocumentIndexedById(opts.documentId)
   const maxChunks = opts.maxChunks ?? 8
   const chunks: string[] = []
   let sectionTitle: string | undefined
@@ -223,6 +226,7 @@ export async function retrieveQuizContext(opts: {
   sectionId?: string
   maxChunks?: number
 }): Promise<RetrievedContext> {
+  await ensureDocumentIndexedById(opts.documentId)
   const maxChunks = opts.maxChunks ?? 6
   const chunks: string[] = []
   let sectionTitle = 'Chapter 1'
@@ -369,6 +373,7 @@ export async function retrieveQuizTopicContext(opts: {
   sectionId?: string
   maxChunks?: number
 }): Promise<RetrievedContext & { detectedPages?: string }> {
+  await ensureDocumentIndexedById(opts.documentId)
   const maxChunks = opts.maxChunks ?? 8
   const chunks: string[] = []
   const topicTrimmed = (opts.topic ?? '').trim()

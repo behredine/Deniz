@@ -72,7 +72,7 @@ export const BRAND_MARK_SVG = getBrandLogoSvg(22)
 
 import { escapeHtml, normalizeMath, renderMathHtml, segmentBareLatex, segmentMath } from './mathTex'
 import katexCss from 'katex/dist/katex.min.css?raw'
-import type { CompiledNotebook, CompiledSection } from '../types'
+import type { CompiledNotebook } from '../types'
 import { formatDuration, detectPlatform } from './platform'
 import { renderDiagramSvg } from './diagramRenderer'
 import { trackNotebookExported } from './telemetry'
@@ -231,15 +231,21 @@ export function parseInlineMath(text?: string): string {
   return rendered.replace(/@@DENIZ_SAFE_(\d+)@@/g, (_m, idx: string) => spans[Number(idx)] ?? '')
 }
 
+export interface NotebookBlock {
+  type: 'heading' | 'paragraph' | 'math' | 'code' | 'table' | 'callout' | 'list'
+  html: string
+  estimatedHeight: number
+}
+
 /**
- * Parses markdown into structured HTML with KaTeX math and active learning components.
+ * Parses markdown into atomic semantic blocks with height estimation for layout intelligence.
  */
-export function markdownToNotebookHtml(markdown?: string): string {
-  if (!markdown) return ''
+export function parseNotebookMarkdownBlocks(markdown?: string, contextTitle?: string): NotebookBlock[] {
+  if (!markdown) return []
 
   const preprocessed = preprocessProseMath(markdown)
   const lines = preprocessed.replace(/\r\n/g, '\n').split('\n')
-  const out: string[] = []
+  const blocks: NotebookBlock[] = []
 
   let inCode = false
   let codeLang = ''
@@ -250,15 +256,33 @@ export function markdownToNotebookHtml(markdown?: string): string {
 
   let inList = false
   let listType: 'ul' | 'ol' = 'ul'
+  let listItems: string[] = []
 
   let inTable = false
   let tableHeader: string[] = []
   let tableRows: string[][] = []
 
+  const parseInline = (text: string): string => {
+    let s = text
+    s = s.replace(/`([^`]+)`/g, '<code class="nb-inline-code">$1</code>')
+    s = parseInlineMath(s)
+    s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    s = s.replace(/(?<!\*)\*([^*]+)\*(?!\*)/g, '<em>$1</em>')
+    return s
+  }
+
   const closeList = () => {
     if (inList) {
-      out.push(listType === 'ul' ? '</ul>' : '</ol>')
+      const tag = listType === 'ul' ? 'ul' : 'ol'
+      const itemsHtml = listItems.map((li) => `<li>${parseInline(li)}</li>`).join('')
+      const html = `<${tag} class="nb-${tag}">${itemsHtml}</${tag}>`
+      blocks.push({
+        type: 'list',
+        html,
+        estimatedHeight: 14 + listItems.length * 20,
+      })
       inList = false
+      listItems = []
     }
   }
 
@@ -277,20 +301,15 @@ export function markdownToNotebookHtml(markdown?: string): string {
         html += '</tr>'
       })
       html += '</tbody></table></div>'
-      out.push(html)
+      blocks.push({
+        type: 'table',
+        html,
+        estimatedHeight: 36 + tableRows.length * 28,
+      })
       inTable = false
       tableHeader = []
       tableRows = []
     }
-  }
-
-  const parseInline = (text: string): string => {
-    let s = text
-    s = s.replace(/`([^`]+)`/g, '<code class="nb-inline-code">$1</code>')
-    s = parseInlineMath(s)
-    s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-    s = s.replace(/(?<!\*)\*([^*]+)\*(?!\*)/g, '<em>$1</em>')
-    return s
   }
 
   for (let i = 0; i < lines.length; i++) {
@@ -311,14 +330,19 @@ export function markdownToNotebookHtml(markdown?: string): string {
         if (langLower === 'mermaid' || langLower === 'diagram' || langLower === 'flowchart') {
           const rawCode = codeBuffer.join('\n')
           const svg = renderDiagramSvg(rawCode)
-          out.push(
-            `<div class="nb-diagram-card"><div class="nb-diagram-card-title">📐 SYSTEM ARCHITECTURE & VECTOR FLOW</div><div class="nb-diagram-svg-container">${svg}</div></div>`,
-          )
+          const diagTitle = contextTitle ? `DIAGRAM · ${contextTitle.toUpperCase()}` : 'CONCEPTUAL FLOW & ARCHITECTURE'
+          blocks.push({
+            type: 'callout',
+            html: `<div class="nb-diagram-card"><div class="nb-diagram-card-title">${escapeHtml(diagTitle)}</div><div class="nb-diagram-svg-container">${svg}</div></div>`,
+            estimatedHeight: 220,
+          })
         } else {
           const escaped = codeBuffer.join('\n').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-          out.push(
-            `<div class="nb-code-block"><div class="nb-code-header">${codeLang || 'CODE'}</div><pre><code>${escaped}</code></pre></div>`,
-          )
+          blocks.push({
+            type: 'code',
+            html: `<div class="nb-code-block"><div class="nb-code-header"><span class="nb-code-lang">${escapeHtml(codeLang || 'CODE')}</span><span class="nb-code-dots"><i></i><i></i><i></i></span></div><pre><code>${escaped}</code></pre></div>`,
+            estimatedHeight: 52 + codeBuffer.length * 18,
+          })
         }
         codeBuffer = []
       }
@@ -339,7 +363,11 @@ export function markdownToNotebookHtml(markdown?: string): string {
 
       if (trimmed.endsWith(endMarker) && trimmed.length > startLen) {
         const math = trimmed.slice(startLen, -endMarker.length).trim()
-        out.push(`<div class="nb-math-card">${renderMathToHtml(math, true)}</div>`)
+        blocks.push({
+          type: 'math',
+          html: `<div class="nb-math-card">${renderMathToHtml(math, true)}</div>`,
+          estimatedHeight: math.includes('\\\\') || math.includes('aligned') ? 120 : 75,
+        })
         continue
       }
       if (!inMath) {
@@ -349,7 +377,11 @@ export function markdownToNotebookHtml(markdown?: string): string {
         inMath = false
         mathBuffer.push(trimmed.slice(0, -endMarker.length))
         const math = mathBuffer.join('\n').trim()
-        out.push(`<div class="nb-math-card">${renderMathToHtml(math, true)}</div>`)
+        blocks.push({
+          type: 'math',
+          html: `<div class="nb-math-card">${renderMathToHtml(math, true)}</div>`,
+          estimatedHeight: math.includes('\\\\') || math.includes('aligned') ? 120 : 75,
+        })
         mathBuffer = []
       }
       continue
@@ -361,7 +393,11 @@ export function markdownToNotebookHtml(markdown?: string): string {
         const endLen = 2
         mathBuffer.push(trimmed.slice(0, -endLen))
         const math = mathBuffer.join('\n').trim()
-        out.push(`<div class="nb-math-card">${renderMathToHtml(math, true)}</div>`)
+        blocks.push({
+          type: 'math',
+          html: `<div class="nb-math-card">${renderMathToHtml(math, true)}</div>`,
+          estimatedHeight: math.includes('\\\\') || math.includes('aligned') ? 120 : 75,
+        })
         mathBuffer = []
       } else {
         mathBuffer.push(line)
@@ -401,7 +437,11 @@ export function markdownToNotebookHtml(markdown?: string): string {
         const level = match[1].length
         const text = match[2]
         const cls = level === 1 ? 'nb-h1' : level === 2 ? 'nb-h2' : level === 3 ? 'nb-h3' : 'nb-h4'
-        out.push(`<h${level} class="${cls}">${parseInline(text)}</h${level}>`)
+        blocks.push({
+          type: 'heading',
+          html: `<h${level} class="${cls}">${parseInline(text)}</h${level}>`,
+          estimatedHeight: level === 1 ? 46 : level === 2 ? 38 : 32,
+        })
         continue
       }
     }
@@ -459,11 +499,17 @@ export function markdownToNotebookHtml(markdown?: string): string {
       }
 
       if (calloutType !== 'default') {
-        out.push(
-          `<div class="nb-callout nb-callout-${calloutType}"><div class="nb-callout-header">${title}</div><div class="nb-callout-body">${parseInline(bodyText)}</div></div>`,
-        )
+        blocks.push({
+          type: 'callout',
+          html: `<div class="nb-callout nb-callout-${calloutType}"><div class="nb-callout-header">${title}</div><div class="nb-callout-body">${parseInline(bodyText)}</div></div>`,
+          estimatedHeight: 52 + Math.ceil(bodyText.length / 75) * 19,
+        })
       } else {
-        out.push(`<blockquote class="nb-blockquote">${parseInline(text)}</blockquote>`)
+        blocks.push({
+          type: 'callout',
+          html: `<blockquote class="nb-blockquote">${parseInline(text)}</blockquote>`,
+          estimatedHeight: 40 + Math.ceil(text.length / 75) * 19,
+        })
       }
       continue
     }
@@ -475,9 +521,9 @@ export function markdownToNotebookHtml(markdown?: string): string {
         closeList()
         inList = true
         listType = 'ul'
-        out.push('<ul class="nb-ul">')
+        listItems = []
       }
-      out.push(`<li>${parseInline(ulMatch[1])}</li>`)
+      listItems.push(ulMatch[1])
       continue
     }
 
@@ -488,9 +534,9 @@ export function markdownToNotebookHtml(markdown?: string): string {
         closeList()
         inList = true
         listType = 'ol'
-        out.push('<ol class="nb-ol">')
+        listItems = []
       }
-      out.push(`<li>${parseInline(olMatch[2])}</li>`)
+      listItems.push(olMatch[2])
       continue
     }
 
@@ -502,13 +548,25 @@ export function markdownToNotebookHtml(markdown?: string): string {
 
     // Paragraph
     closeList()
-    out.push(`<p class="nb-p">${parseInline(trimmed)}</p>`)
+    blocks.push({
+      type: 'paragraph',
+      html: `<p class="nb-p">${parseInline(trimmed)}</p>`,
+      estimatedHeight: Math.max(30, Math.ceil(trimmed.length / 75) * 19 + 10),
+    })
   }
 
   closeList()
   closeTable()
 
-  return out.join('\n')
+  return blocks
+}
+
+/**
+ * Parses markdown into structured HTML with KaTeX math and active learning components.
+ */
+export function markdownToNotebookHtml(markdown?: string): string {
+  if (!markdown) return ''
+  return parseNotebookMarkdownBlocks(markdown).map((b) => b.html).join('\n')
 }
 
 export interface ParsedSlideBlocks {
@@ -921,14 +979,20 @@ export function getSlideStyles(): string {
     }
 
     .nb-cover-badge {
-      background: rgba(6, 78, 59, 0.5);
-      border: 1px solid rgba(255, 255, 255, 0.35);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 4px 16px;
+      line-height: 1.2;
+      background: rgba(6, 78, 59, 0.65);
+      border: 1px solid rgba(255, 255, 255, 0.45);
       color: #ffffff;
       font-size: 11px;
       font-weight: 700;
-      padding: 4px 14px;
-      border-radius: 20px;
-      letter-spacing: 0.05em;
+      border-radius: 9999px;
+      letter-spacing: 0.06em;
+      text-align: center;
+      box-sizing: border-box;
       backdrop-filter: blur(8px);
     }
 
@@ -1021,17 +1085,20 @@ export function getSlideStyles(): string {
       display: grid;
       grid-template-columns: repeat(4, 1fr);
       gap: 16px;
-      background: rgba(6, 78, 59, 0.55);
-      border: 1px solid rgba(255, 255, 255, 0.3);
+      background: rgba(6, 78, 59, 0.65);
+      border: 1.5px solid rgba(255, 255, 255, 0.35);
       backdrop-filter: blur(14px);
       border-radius: 14px;
       padding: 16px 22px;
       box-shadow: 0 10px 32px rgba(4, 47, 46, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.2);
+      box-sizing: border-box;
     }
 
     .nb-cover-meta-col {
       display: flex;
       flex-direction: column;
+      justify-content: center;
+      min-width: 0;
     }
 
     .nb-cover-meta-label {
@@ -1040,13 +1107,16 @@ export function getSlideStyles(): string {
       letter-spacing: 0.1em;
       color: #86EFAC;
       font-weight: 800;
-      margin-bottom: 3px;
+      margin-bottom: 4px;
+      line-height: 1.2;
     }
 
     .nb-cover-meta-val {
-      font-size: 13.5px;
+      font-size: 13px;
       font-weight: 700;
       color: #ffffff;
+      line-height: 1.35;
+      word-break: break-word;
     }
 
     .nb-cover-themes {
@@ -1067,15 +1137,21 @@ export function getSlideStyles(): string {
     }
 
     .nb-cover-pill {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 4px 14px;
+      line-height: 1.2;
       font-size: 11px;
       font-weight: 600;
-      padding: 4px 12px;
-      background: rgba(6, 78, 59, 0.5);
+      background: rgba(6, 78, 59, 0.65);
       color: #ffffff;
-      border-radius: 8px;
-      border: 1px solid rgba(134, 239, 172, 0.35);
+      border-radius: 9999px;
+      border: 1px solid rgba(134, 239, 172, 0.45);
+      box-shadow: 0 2px 6px rgba(4, 47, 46, 0.2);
+      text-align: center;
+      box-sizing: border-box;
       backdrop-filter: blur(8px);
-      box-shadow: 0 2px 8px rgba(4, 47, 46, 0.25);
     }
 
     .nb-cover-footer {
@@ -1426,39 +1502,65 @@ export function getSlideStyles(): string {
     }
 
     .nb-callout-intuition {
-      background: #fffbeb;
-      border-color: #fde68a;
-      border-left: 3.5px solid #d97706;
+      background: #FDFBF7;
+      border-color: #FDE68A;
+      border-left: 3.5px solid #D97706;
     }
     .nb-callout-intuition .nb-callout-header {
-      color: #b45309;
+      color: #B45309;
+    }
+    .nb-callout-intuition .nb-callout-body {
+      color: #451A03;
     }
 
     .nb-callout-warning {
-      background: #fff1f2;
-      border-color: #fecdd3;
-      border-left: 3.5px solid #e11d48;
+      background: #FEF2F2;
+      border-color: #FECACA;
+      border-left: 3.5px solid #EF4444;
     }
     .nb-callout-warning .nb-callout-header {
-      color: #e11d48;
+      color: #DC2626;
+    }
+    .nb-callout-warning .nb-callout-body {
+      color: #7F1D1D;
     }
 
     .nb-callout-quiz {
-      background: #ecfdf5;
-      border-color: #a7f3d0;
-      border-left: 3.5px solid #059669;
+      background: #F8FAFC;
+      border-color: #E2E8F0;
+      border-left: 3.5px solid #64748B;
     }
     .nb-callout-quiz .nb-callout-header {
-      color: #047857;
+      color: #334155;
+    }
+    .nb-callout-quiz .nb-callout-body {
+      color: #1E293B;
     }
 
     .nb-callout-takeaway {
-      background: #f0fdfa;
-      border-color: #99f6e4;
-      border-left: 3.5px solid #0d9488;
+      background: #F8FAFC;
+      border-color: #CBD5E1;
+      border-left: 4px solid #0F172A;
     }
     .nb-callout-takeaway .nb-callout-header {
-      color: #0d9488;
+      color: #0F172A;
+      font-weight: 900;
+    }
+    .nb-callout-takeaway .nb-callout-body {
+      color: #0F172A;
+      font-weight: 600;
+    }
+
+    .nb-inline-code, code:not(pre code) {
+      font-family: "JetBrains Mono", Consolas, "SF Mono", Menlo, monospace;
+      font-size: 0.88em;
+      line-height: 1.2;
+      vertical-align: baseline;
+      background: #f1f5f9;
+      color: #0f172a;
+      padding: 1px 4px;
+      border-radius: 3px;
+      border: 1px solid #e2e8f0;
     }
 
     /* Presentation Tables */
@@ -1889,16 +1991,19 @@ export function getNotebookStyles(): string {
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
       font-size: 13px;
       line-height: 1.6;
-      color: #0f2b48;
+      color: #0f172a;
       background: #ffffff;
       margin: 0;
       padding: 0;
     }
 
+    /* ── A4 Portrait Document Page (794px × 1123px) ────────── */
     .nb-page {
       width: 794px;
+      height: 1123px;
       min-height: 1123px;
-      padding: 38px 48px 36px 48px;
+      max-height: 1123px;
+      padding: 36px 48px 32px 48px;
       margin: 0 auto;
       background: #ffffff;
       box-sizing: border-box;
@@ -1908,149 +2013,192 @@ export function getNotebookStyles(): string {
       page-break-after: always;
       break-after: page;
       position: relative;
-      overflow: visible;
+      overflow: hidden;
       word-break: break-word;
       overflow-wrap: break-word;
     }
 
+    /* ── Publication Cover Page (Ink-Efficient Academic Layout) ── */
     .nb-cover-page {
-      background:
-        radial-gradient(ellipse at 88% 12%, rgba(134, 239, 172, 0.35) 0%, rgba(34, 197, 94, 0.2) 32%, transparent 62%),
-        radial-gradient(ellipse at 10% 86%, rgba(6, 78, 59, 0.75) 0%, transparent 58%),
-        radial-gradient(circle at 50% 40%, rgba(74, 222, 128, 0.16) 0%, transparent 60%),
-        linear-gradient(146deg, #064e3b 0%, #065f46 16%, #047857 38%, #10b981 68%, #22c55e 88%, #4ade80 100%);
-      color: #ffffff;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      color: #0f172a;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
       position: relative;
+      overflow: hidden;
+    }
+
+    .nb-cover-accent-top {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 6px;
+      background: linear-gradient(90deg, #15803d 0%, #16a34a 50%, #4ade80 100%);
     }
 
     .nb-cover-top {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      border-bottom: 1.5px solid rgba(255, 255, 255, 0.3);
+      border-bottom: 1.5px solid #f1f5f9;
       padding-bottom: 12px;
+      margin-top: 4px;
     }
 
     .nb-cover-brand {
       font-size: 11px;
       font-weight: 800;
-      letter-spacing: 0.12em;
+      letter-spacing: 0.14em;
       text-transform: uppercase;
-      color: #ffffff;
+      color: #0f172a;
       display: flex;
       align-items: center;
-      gap: 6px;
-      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+      gap: 8px;
     }
 
     .nb-cover-tag {
-      font-size: 9px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 9.5px;
       font-weight: 700;
-      color: #ffffff;
-      background: rgba(6, 78, 59, 0.5);
-      border: 1px solid rgba(255, 255, 255, 0.35);
-      padding: 3px 10px;
-      border-radius: 12px;
-      letter-spacing: 0.05em;
-      backdrop-filter: blur(8px);
+      line-height: 1.2;
+      color: #15803d;
+      background: #dcfce7;
+      border: 1px solid #86efac;
+      padding: 4px 13px;
+      border-radius: 9999px;
+      letter-spacing: 0.06em;
+      text-align: center;
+      box-sizing: border-box;
     }
 
     .nb-cover-main {
-      padding: 20px 0;
+      padding: 24px 0 16px 0;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
     }
 
     .nb-cover-portrait-hero {
       display: flex;
       flex-direction: column;
+      align-items: flex-start;
+      margin-bottom: 20px;
+    }
+
+    .nb-cover-crest-container {
+      position: relative;
+      display: inline-block;
+    }
+
+    .nb-cover-crest-card {
+      background: linear-gradient(135deg, #f0fdf4 0%, #dcfce7 100%);
+      border: 1.5px solid #86efac;
+      box-shadow: 0 4px 14px rgba(22, 163, 74, 0.12);
+      display: flex;
       align-items: center;
-      text-align: center;
-      margin-bottom: 8px;
+      justify-content: center;
     }
 
     .nb-cover-portrait-brand-wrap {
       margin-top: 14px;
-      text-align: center;
+      text-align: left;
     }
 
     .nb-cover-portrait-brand-title {
-      font-size: 18px;
+      font-size: 15px;
       font-weight: 900;
-      letter-spacing: 0.25em;
-      color: #ffffff;
-      text-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
+      letter-spacing: 0.2em;
+      color: #0f172a;
     }
 
     .nb-cover-portrait-brand-sub {
-      font-size: 10px;
-      font-weight: 800;
-      letter-spacing: 0.16em;
-      color: #D1FAE5;
+      font-size: 9.5px;
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      color: #16a34a;
       text-transform: uppercase;
       margin-top: 2px;
     }
 
+    .nb-cover-ribbon {
+      width: 48px;
+      height: 4px;
+      background: #16a34a;
+      border-radius: 2px;
+    }
+
     .nb-cover-title {
-      font-size: 32px;
+      font-size: 28px;
       font-weight: 900;
-      color: #ffffff;
-      line-height: 1.18;
+      color: #0f172a;
+      line-height: 1.2;
       margin: 0 0 10px 0;
-      letter-spacing: -0.02em;
-      text-shadow: 0 2px 10px rgba(10, 45, 25, 0.35);
+      letter-spacing: -0.025em;
     }
 
     .nb-cover-subtitle {
-      font-size: 15px;
-      color: #F0FDF4;
+      font-size: 14px;
+      color: #475569;
       margin: 0 0 20px 0;
       line-height: 1.5;
-      text-shadow: 0 1px 4px rgba(0, 30, 15, 0.25);
+      font-weight: 400;
     }
 
     .nb-cover-meta-grid {
       display: grid;
       grid-template-columns: 1fr 1fr;
-      gap: 14px;
-      margin: 22px 0;
-      background: rgba(6, 78, 59, 0.55);
-      border: 1px solid rgba(255, 255, 255, 0.3);
-      border-radius: 12px;
-      padding: 18px 22px;
-      backdrop-filter: blur(12px);
-      box-shadow: 0 8px 30px rgba(0, 30, 15, 0.22);
+      gap: 14px 20px;
+      margin: 18px 0;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-left: 4px solid #16a34a;
+      border-radius: 8px;
+      padding: 16px 20px;
+      box-sizing: border-box;
     }
 
     .nb-meta-item {
       display: flex;
       flex-direction: column;
+      justify-content: center;
+      min-width: 0;
     }
 
     .nb-meta-label {
       font-size: 9px;
       text-transform: uppercase;
-      letter-spacing: 0.08em;
-      color: #86EFAC;
+      letter-spacing: 0.1em;
+      color: #15803d;
       font-weight: 800;
+      margin-bottom: 3px;
+      line-height: 1.2;
     }
 
     .nb-meta-val {
-      font-size: 13px;
+      font-size: 12.5px;
       font-weight: 600;
-      color: #ffffff;
-      margin-top: 2px;
+      color: #1e293b;
+      line-height: 1.35;
+      word-break: break-word;
+    }
+
+    .nb-cover-themes {
+      margin-top: 16px;
     }
 
     .nb-themes-label {
-      font-size: 9.5px;
+      font-size: 9px;
       font-weight: 800;
       text-transform: uppercase;
       letter-spacing: 0.1em;
-      color: #ffffff;
+      color: #64748b;
       margin-bottom: 8px;
-      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
     }
 
     .nb-themes-list {
@@ -2060,361 +2208,463 @@ export function getNotebookStyles(): string {
     }
 
     .nb-theme-pill {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
       font-size: 11px;
       font-weight: 600;
-      padding: 4px 10px;
-      background: rgba(6, 78, 59, 0.5);
-      color: #ffffff;
+      line-height: 1.2;
+      padding: 4px 12px;
+      background: #f0fdf4;
+      color: #166534;
       border-radius: 6px;
-      border: 1px solid rgba(134, 239, 172, 0.35);
-      backdrop-filter: blur(6px);
+      border: 1px solid #86efac;
+      text-align: center;
+      box-sizing: border-box;
     }
 
     .nb-cover-footer {
-      border-top: 1.5px solid rgba(255, 255, 255, 0.25);
+      border-top: 1.5px solid #f1f5f9;
       padding-top: 12px;
       display: flex;
       justify-content: space-between;
-      font-size: 10px;
-      color: #F0FDF4;
-      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+      font-size: 9.5px;
+      color: #64748b;
     }
 
+    /* ── Table of Contents Page ──────────────────────────────── */
     .nb-toc-header {
       font-size: 20px;
       font-weight: 800;
       letter-spacing: -0.01em;
-      color: #0a2540;
-      border-bottom: 2.5px solid #16A34A;
+      color: #0f172a;
+      border-bottom: 2.5px solid #16a34a;
       padding-bottom: 8px;
       margin-bottom: 20px;
     }
 
-    .nb-toc-chapter {
-      background: #f8fcff;
-      border: 1px solid #DCFCE7;
-      border-left: 4.5px solid #16A34A;
-      border-radius: 8px;
-      padding: 14px 18px;
-      margin-bottom: 14px;
-      page-break-inside: avoid;
-      break-inside: avoid;
+    .nb-toc-grid {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
     }
 
     .nb-toc-chapter-header {
       display: flex;
       align-items: center;
       gap: 10px;
-      margin-bottom: 10px;
-      border-bottom: 1px solid #DCFCE7;
-      padding-bottom: 6px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-left: 3.5px solid #16a34a;
+      padding: 6px 12px;
+      border-radius: 4px;
+      margin-bottom: 6px;
     }
 
     .nb-toc-ch-num {
       font-size: 11px;
       font-weight: 800;
-      color: #16A34A;
-      background: #DCFCE7;
-      padding: 2px 7px;
-      border-radius: 4px;
+      color: #15803d;
+      letter-spacing: 0.05em;
     }
 
     .nb-toc-ch-title {
-      font-size: 14px;
+      font-size: 13px;
       font-weight: 700;
-      color: #0a2540;
+      color: #0f172a;
+      flex: 1;
     }
 
     .nb-toc-sections {
       list-style: none;
-      padding: 0;
+      padding: 0 0 0 14px;
       margin: 0;
-      display: flex;
-      flex-direction: column;
-      gap: 5px;
     }
 
     .nb-toc-sections li {
       display: flex;
       align-items: baseline;
+      padding: 3.5px 0;
       font-size: 12px;
       color: #334155;
+      border-bottom: 1px dotted #e2e8f0;
     }
 
     .nb-toc-sec-num {
+      font-size: 11px;
       font-weight: 700;
-      color: #16A34A;
+      color: #16a34a;
       width: 32px;
       flex-shrink: 0;
     }
 
     .nb-toc-sec-title {
       flex: 1;
+      color: #1e293b;
     }
 
     .nb-toc-page {
-      font-size: 10.5px;
-      color: #94a3b8;
-      font-weight: 600;
-      margin-left: 8px;
+      font-size: 10px;
+      color: #64748b;
+      margin-left: 10px;
+    }
+
+    /* ── Content Pages Layout ────────────────────────────────── */
+    .nb-page-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 8.5px;
+      color: #15803d;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      border-bottom: 1px solid #e2e8f0;
+      padding-bottom: 5px;
+      margin-bottom: 14px;
+      height: 22px;
+      flex-shrink: 0;
+    }
+
+    .nb-page-footer {
+      margin-top: auto;
+      border-top: 1px solid #e2e8f0;
+      padding-top: 6px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 8.5px;
+      color: #64748b;
+      height: 20px;
+      flex-shrink: 0;
+    }
+
+    .nb-page-content-wrap {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      overflow: hidden;
     }
 
     .nb-chapter-banner {
-      background: linear-gradient(135deg, #F0FDF4 0%, #DCFCE7 100%);
-      border: 1px solid #BBF7D0;
-      border-left: 4.5px solid #16A34A;
-      border-radius: 8px;
-      padding: 14px 18px;
-      margin-bottom: 20px;
-      page-break-inside: avoid;
-      break-inside: avoid;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-top: 3.5px solid #16a34a;
+      border-radius: 6px;
+      padding: 10px 14px;
+      margin-bottom: 14px;
+      flex-shrink: 0;
     }
 
     .nb-chapter-badge {
-      font-size: 9.5px;
+      font-size: 8px;
       font-weight: 800;
-      letter-spacing: 0.1em;
+      letter-spacing: 0.12em;
       text-transform: uppercase;
-      color: #16A34A;
-      margin-bottom: 4px;
+      color: #15803d;
+      margin-bottom: 2px;
     }
 
     .nb-chapter-title {
-      font-size: 17px;
+      font-size: 16px;
       font-weight: 800;
-      color: #0a2540;
-      margin: 0 0 4px 0;
-      line-height: 1.25;
+      color: #0f172a;
+      margin: 0 0 3px 0;
+      letter-spacing: -0.015em;
     }
 
     .nb-chapter-summary {
-      font-size: 12px;
+      font-size: 11px;
       color: #475569;
       margin: 0;
-      font-style: italic;
       line-height: 1.45;
     }
 
+    /* ── Section & Continuation Styles ───────────────────────── */
     .nb-section {
-      margin-bottom: 22px;
-      display: flow-root;
-      page-break-inside: avoid;
-      break-inside: avoid;
+      margin-bottom: 14px;
     }
 
     .nb-section-header {
       display: flex;
       align-items: baseline;
       gap: 10px;
-      border-bottom: 1.5px solid #DCFCE7;
-      padding-bottom: 6px;
-      margin-bottom: 11px;
-      page-break-after: avoid;
+      border-bottom: 1.5px solid #dcfce7;
+      padding-bottom: 5px;
+      margin-top: 12px;
+      margin-bottom: 9px;
       break-after: avoid;
+      page-break-after: avoid;
+    }
+
+    .nb-section-continuation {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+      border-bottom: 1px dashed #bbf7d0;
+      padding-bottom: 4px;
+      margin-bottom: 9px;
+      font-size: 11px;
+      color: #64748b;
+      break-after: avoid;
+      page-break-after: avoid;
     }
 
     .nb-section-num {
       font-size: 13px;
       font-weight: 800;
-      color: #16A34A;
+      color: #16a34a;
     }
 
     .nb-section-title {
-      font-size: 14.5px;
+      font-size: 14px;
       font-weight: 700;
-      color: #0a2540;
+      color: #0f172a;
       margin: 0;
       flex: 1;
     }
 
     .nb-source-ref {
-      font-size: 10px;
-      color: #15803D;
+      font-size: 9px;
+      color: #15803d;
       font-weight: 600;
-      background: #DCFCE7;
-      padding: 2px 7px;
+      background: #dcfce7;
+      padding: 2px 6px;
       border-radius: 4px;
+      line-height: 1.2;
     }
 
     .nb-section-content {
       font-size: 12.5px;
-      line-height: 1.6;
-      display: flow-root;
+      line-height: 1.48;
     }
 
     .nb-p {
-      margin: 0 0 10px 0;
+      margin: 0 0 8px 0;
       color: #1e293b;
-      line-height: 1.6;
+      line-height: 1.48;
+      font-size: 12.5px;
     }
 
     .nb-h1, .nb-h2, .nb-h3, .nb-h4 {
-      color: #0a2540;
-      margin: 12px 0 6px 0;
+      color: #0f172a;
+      margin: 10px 0 4px 0;
       font-weight: 700;
-      page-break-after: avoid;
       break-after: avoid;
+      page-break-after: avoid;
     }
 
-    .nb-h1 { font-size: 15.5px; }
-    .nb-h2 { font-size: 14px; }
-    .nb-h3 { font-size: 13px; }
-    .nb-h4 { font-size: 12px; }
+    .nb-h1 { font-size: 15px; }
+    .nb-h2 { font-size: 13.5px; }
+    .nb-h3 { font-size: 12.5px; }
+    .nb-h4 { font-size: 11.5px; }
 
     .nb-ul, .nb-ol {
-      margin: 0 0 10px 0;
-      padding-left: 20px;
+      margin: 0 0 8px 0;
+      padding-left: 18px;
       color: #1e293b;
+      font-size: 12.5px;
+      line-height: 1.48;
     }
 
     .nb-ul li, .nb-ol li {
-      margin-bottom: 4px;
+      margin-bottom: 3px;
     }
 
-    .nb-inline-code {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: 11px;
-      background: #F0FDF4;
-      color: #15803D;
-      padding: 1.5px 5px;
-      border-radius: 4px;
-      border: 1px solid #BBF7D0;
+    .nb-inline-code, code:not(pre code) {
+      font-family: "JetBrains Mono", Consolas, "SF Mono", Menlo, monospace;
+      font-size: 0.88em;
+      line-height: 1.2;
+      vertical-align: baseline;
+      background: #f1f5f9;
+      color: #0f172a;
+      padding: 1px 4px;
+      border-radius: 3px;
+      border: 1px solid #e2e8f0;
+      box-decoration-break: clone;
+      -webkit-box-decoration-break: clone;
     }
 
+    /* ── First-Class Math Cards ──────────────────────────────── */
     .nb-math-card {
-      background: #f8fcff;
-      border: 1px solid #DCFCE7;
-      border-left: 3.5px solid #16A34A;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-left: 3.5px solid #16a34a;
       border-radius: 6px;
-      padding: 10px 16px;
-      margin: 11px 0;
+      padding: 9px 14px;
+      margin: 8px 0;
       display: flex;
       justify-content: center;
       align-items: center;
       overflow-x: auto;
-      page-break-inside: avoid;
       break-inside: avoid;
+      page-break-inside: avoid;
     }
 
     .nb-math-card .katex-display {
       margin: 0 !important;
     }
 
+    /* ── Differentiated Pedagogical Callout System ───────────── */
     .nb-callout {
-      border-radius: 8px;
-      padding: 12px 16px;
-      margin-top: 14px;
-      margin-bottom: 0;
+      border-radius: 6px;
+      padding: 8px 12px;
+      margin: 8px 0;
       display: block;
-      clear: both;
       box-sizing: border-box;
-      position: relative;
-      page-break-inside: avoid;
-      break-inside: avoid;
       border: 1px solid;
+      break-inside: avoid;
+      page-break-inside: avoid;
     }
 
     .nb-callout-header {
-      font-size: 9px;
+      font-size: 8.5px;
       font-weight: 800;
       letter-spacing: 0.08em;
       text-transform: uppercase;
-      margin-bottom: 4px;
+      margin-bottom: 3px;
     }
 
     .nb-callout-body {
-      font-size: 12px;
-      line-height: 1.55;
+      font-size: 11.5px;
+      line-height: 1.48;
     }
 
-    .nb-callout-definition {
-      background: #F0FDF4;
-      border-color: #BBF7D0;
-      border-left: 3.5px solid #16A34A;
-    }
-    .nb-callout-definition .nb-callout-header {
-      color: #16A34A;
-    }
-
-    .nb-callout-theorem {
-      background: #f5f3ff;
-      border-color: #ddd6fe;
-      border-left: 3.5px solid #6366f1;
-    }
-    .nb-callout-theorem .nb-callout-header {
-      color: #4f46e5;
-    }
-
-    .nb-callout-example {
-      background: #f5f8ff;
-      border-color: #c7d2fe;
-      border-left: 3.5px solid #2563eb;
-    }
-    .nb-callout-example .nb-callout-header {
-      color: #2563eb;
-    }
-
+    /* Conceptual Intuition & Mental Models (Warm Amber) */
     .nb-callout-intuition {
-      background: #fffbeb;
-      border-color: #fde68a;
-      border-left: 3.5px solid #d97706;
+      background: #FDFBF7;
+      border: 1px solid #FDE68A;
+      border-left: 3.5px solid #D97706;
+      margin: 8px 0 8px 4px;
     }
     .nb-callout-intuition .nb-callout-header {
-      color: #b45309;
+      color: #B45309;
+    }
+    .nb-callout-intuition .nb-callout-body {
+      color: #451A03;
     }
 
+    /* Pitfalls, Warnings & Misconceptions (Pale Alert Red) */
     .nb-callout-warning {
-      background: #fff1f2;
-      border-color: #fecdd3;
-      border-left: 3.5px solid #e11d48;
+      background: #FEF2F2;
+      border: 1px solid #FECACA;
+      border-left: 3.5px solid #EF4444;
+      padding: 7px 11px;
     }
     .nb-callout-warning .nb-callout-header {
-      color: #e11d48;
+      color: #DC2626;
+    }
+    .nb-callout-warning .nb-callout-body {
+      color: #7F1D1D;
     }
 
+    /* Active Recall & Self-Assessment (Clean Neutral Outline) */
     .nb-callout-quiz {
-      background: #ecfdf5;
-      border-color: #a7f3d0;
-      border-left: 3.5px solid #059669;
+      background: #F8FAFC;
+      border: 1px solid #E2E8F0;
+      border-left: 3.5px solid #64748B;
     }
     .nb-callout-quiz .nb-callout-header {
-      color: #047857;
+      color: #334155;
+    }
+    .nb-callout-quiz .nb-callout-body {
+      color: #1E293B;
+    }
+    .nb-callout-quiz ul {
+      margin: 4px 0 0 0;
+      padding-left: 16px;
+    }
+    .nb-callout-quiz li {
+      margin-bottom: 2px;
     }
 
+    /* High-Yield Takeaway (Bold Structural Contrast Accent #0F172A) */
     .nb-callout-takeaway {
-      background: #f0fdfa;
-      border-color: #99f6e4;
-      border-left: 3.5px solid #0d9488;
+      background: #F8FAFC;
+      border: 1px solid #CBD5E1;
+      border-left: 4px solid #0F172A;
+      padding: 9px 13px;
+      margin: 10px 0 4px 0;
     }
     .nb-callout-takeaway .nb-callout-header {
-      color: #0d9488;
+      color: #0F172A;
+      font-weight: 900;
+      letter-spacing: 0.1em;
+    }
+    .nb-callout-takeaway .nb-callout-body {
+      color: #0F172A;
+      font-weight: 600;
     }
 
-    /* Learning Objectives Box */
+    /* Key Definition */
+    .nb-callout-definition {
+      background: #F0FDF4;
+      border: 1px solid #BBF7D0;
+      border-left: 3.5px solid #16A34A;
+      padding: 7px 11px;
+    }
+    .nb-callout-definition .nb-callout-header {
+      color: #15803D;
+    }
+    .nb-callout-definition .nb-callout-body {
+      color: #14532D;
+    }
+
+    /* Worked Example */
+    .nb-callout-example {
+      background: #F0F9FF;
+      border: 1px solid #BAE6FD;
+      border-left: 3.5px solid #0284C7;
+      padding: 7px 11px;
+    }
+    .nb-callout-example .nb-callout-header {
+      color: #0369A1;
+    }
+    .nb-callout-example .nb-callout-body {
+      color: #0C4A6E;
+    }
+
+    /* Theorem */
+    .nb-callout-theorem {
+      background: #F5F3FF;
+      border: 1px solid #DDD6FE;
+      border-left: 3.5px solid #6366F1;
+      padding: 7px 11px;
+    }
+    .nb-callout-theorem .nb-callout-header {
+      color: #4F46E5;
+    }
+    .nb-callout-theorem .nb-callout-body {
+      color: #312E81;
+    }
+
     .nb-objectives-box {
-      background: #f0fdf4;
-      border: 1px solid #bbf7d0;
-      border-left: 3.5px solid #16a34a;
+      background: #F8FAFC;
+      border: 1px solid #E2E8F0;
+      border-left: 3.5px solid #16A34A;
       border-radius: 6px;
-      padding: 7px 12px;
-      margin: 8px 0 12px 0;
+      padding: 6px 12px;
+      margin: 6px 0 9px 0;
+      break-inside: avoid;
+      page-break-inside: avoid;
     }
 
     .nb-obj-label {
       display: block;
-      font-size: 8.5px;
+      font-size: 8px;
       font-weight: 800;
       letter-spacing: 0.08em;
-      color: #15803d;
+      color: #15803D;
       text-transform: uppercase;
-      margin-bottom: 4px;
+      margin-bottom: 3px;
     }
 
     .nb-obj-list {
       margin: 0;
       padding-left: 16px;
-      font-size: 11.5px;
-      color: #166534;
+      font-size: 11px;
+      color: #334155;
       line-height: 1.45;
     }
 
@@ -2423,135 +2673,114 @@ export function getNotebookStyles(): string {
     }
 
     .nb-blockquote {
-      margin: 10px 0;
-      padding: 7px 14px;
-      border-left: 3px solid #7dd3fc;
-      background: #F0FDF4;
+      margin: 8px 0;
+      padding: 6px 12px;
+      border-left: 3px solid #cbd5e1;
+      background: #f8fafc;
       color: #334155;
       font-style: italic;
       font-size: 12px;
-      border-radius: 0 6px 6px 0;
+      border-radius: 0 4px 4px 0;
+      break-inside: avoid;
+      page-break-inside: avoid;
     }
 
+    /* ── Tables ──────────────────────────────────────────────── */
     .nb-table-wrap {
-      margin: 11px 0;
-      overflow-x: auto;
-      page-break-inside: avoid;
+      margin: 8px 0;
+      border-radius: 6px;
+      overflow: hidden;
+      border: 1px solid #e2e8f0;
       break-inside: avoid;
+      page-break-inside: avoid;
     }
 
     .nb-table {
       width: 100%;
       border-collapse: collapse;
-      font-size: 11.5px;
+      font-size: 10.5px;
       background: #ffffff;
-      border: 1px solid #BBF7D0;
-      border-radius: 6px;
     }
 
     .nb-table th {
-      background: #DCFCE7;
-      color: #0a2540;
+      background: #f1f5f9;
+      color: #0f172a;
       font-weight: 700;
       text-align: left;
-      padding: 7px 10px;
-      border-bottom: 1.5px solid #7dd3fc;
+      padding: 6px 10px;
+      border-bottom: 1.5px solid #cbd5e1;
+      font-size: 10px;
+      letter-spacing: 0.02em;
     }
 
     .nb-table td {
-      padding: 6px 10px;
-      border-bottom: 1px solid #F0FDF4;
+      padding: 5px 10px;
+      border-bottom: 1px solid #f1f5f9;
       color: #334155;
     }
 
     .nb-table tr:nth-child(even) {
-      background: #f8fcff;
+      background: #f8fafc;
     }
 
+    /* ── Code Blocks (Muted Charcoal & Monospaced Scale) ─────── */
     .nb-code-block {
-      background: #0f2b48;
-      color: #F0FDF4;
+      background: #181825;
+      color: #cdd6f4;
       border-radius: 6px;
-      margin: 11px 0;
+      margin: 8px 0;
       overflow: hidden;
-      page-break-inside: avoid;
+      font-size: 9pt;
+      border: 1px solid rgba(0, 0, 0, 0.12);
       break-inside: avoid;
-      font-size: 11px;
+      page-break-inside: avoid;
     }
 
     .nb-code-header {
-      background: #0a2540;
-      color: #4ADE80;
+      background: #11111b;
+      color: #86efac;
       padding: 4px 10px;
-      font-size: 8.5px;
+      font-size: 8pt;
       font-weight: 700;
-      letter-spacing: 0.06em;
-      border-bottom: 1px solid #1e3a5f;
+      letter-spacing: 0.08em;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
     }
 
     .nb-code-block pre {
       margin: 0;
-      padding: 10px;
+      padding: 9px 12px;
       overflow-x: auto;
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      line-height: 1.45;
+      font-family: "JetBrains Mono", Consolas, monospace;
+      line-height: 1.35;
+      font-size: 9pt;
     }
 
-    .nb-page-header {
-      display: flex;
-      justify-content: space-between;
-      font-size: 8.5px;
-      color: #16A34A;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-      border-bottom: 1px solid #DCFCE7;
-      padding-bottom: 4px;
-      margin-bottom: 14px;
-    }
-
-    .nb-page-footer {
-      margin-top: auto;
-      border-top: 1px solid #DCFCE7;
-      padding-top: 8px;
-      display: flex;
-      justify-content: space-between;
-      font-size: 8.5px;
-      color: #64748b;
-      position: static;
-    }
-
-    .nb-page-content-wrap {
-      flex: 1;
-      display: flex;
-      flex-direction: column;
-      min-height: 0;
-    }
-
+    /* ── Diagrams ────────────────────────────────────────────── */
     .nb-diagram-card {
-      background: #f8fcff;
-      border: 1.5px solid #BBF7D0;
-      border-radius: 8px;
-      padding: 10px 14px;
-      margin: 12px 0;
+      background: #f8fafc;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      padding: 9px 12px;
+      margin: 10px 0;
       display: flex;
       flex-direction: column;
-      page-break-inside: avoid;
       break-inside: avoid;
+      page-break-inside: avoid;
     }
 
     .nb-diagram-card-title {
-      font-size: 9.5px;
+      font-size: 8.5px;
       font-weight: 800;
       text-transform: uppercase;
       letter-spacing: 0.08em;
-      color: #16A34A;
-      margin-bottom: 8px;
+      color: #16a34a;
+      margin-bottom: 6px;
     }
 
     .nb-diagram-svg-container {
       width: 100%;
-      min-height: 160px;
+      min-height: 140px;
+      max-height: 220px;
       display: flex;
       align-items: center;
       justify-content: center;
@@ -2568,21 +2797,9 @@ export function getNotebookStyles(): string {
   `
 }
 
-function estimateSectionWeight(sec: CompiledSection): number {
-  const textLen = (sec.content || '').length
-  const mathMatches = (sec.content || '').match(/(\$\$|\\\[|\n```)/g)?.length || 0
-  const lines = (sec.content || '').split('\n').length
-  const diagramCode = (sec.diagram && sec.diagram.trim()) || null
-  let weight = 120 + Math.ceil(textLen / 1.8) + lines * 10 + mathMatches * 90
-  if (sec.takeaway) weight += 90
-  if (diagramCode) weight += 200
-  if (sec.objectives && sec.objectives.length > 0) weight += 35 + sec.objectives.length * 15
-  if (sec.self_assessment && sec.self_assessment.length > 0) weight += 45 + sec.self_assessment.length * 20
-  return weight
-}
-
 /**
  * Builds the complete A4 portrait document pages HTML structure of the notebook.
+ * Employs adaptive block packing and height budgeting to eliminate text clipping and split cards.
  */
 export function generateNotebookBodyHtml(nb: CompiledNotebook): string {
   const chapters = nb.chapters || []
@@ -2610,14 +2827,15 @@ export function generateNotebookBodyHtml(nb: CompiledNotebook): string {
          </div>`
       : ''
 
-  // Page 1: Cover
+  // Page 1: Publication Cover
   const coverHtml = `
     <div class="nb-page nb-cover-page">
+      <div class="nb-cover-accent-top"></div>
       <div class="nb-cover-top">
         <div class="nb-cover-brand">
           ${getBrandLogoSvg(24)}
           <span style="margin-left:6px;letter-spacing:0.12em;font-weight:800;">DENIZ AI</span>
-          <span style="color:rgba(255, 255, 255, 0.6);margin:0 6px;">·</span>
+          <span style="color:#94a3b8;margin:0 6px;">·</span>
           <span>STUDY COMPANION</span>
         </div>
         <span class="nb-cover-tag">SYNTHESIS NOTEBOOK</span>
@@ -2626,21 +2844,20 @@ export function generateNotebookBodyHtml(nb: CompiledNotebook): string {
       <div class="nb-cover-main">
         <div class="nb-cover-portrait-hero">
           <div class="nb-cover-crest-container">
-            <div class="nb-cover-crest-glow" style="inset:-16px;filter:blur(18px);"></div>
-            <div class="nb-cover-crest-card" style="width:116px;height:116px;border-radius:26px;">
-              ${getBrandLogoSvg(96)}
+            <div class="nb-cover-crest-card" style="width:100px;height:100px;border-radius:22px;">
+              ${getBrandLogoSvg(80)}
             </div>
           </div>
           <div class="nb-cover-portrait-brand-wrap">
             <div class="nb-cover-portrait-brand-title">DENIZ AI</div>
-            <div class="nb-cover-portrait-brand-sub">STUDY & SYNTHESIS COMPANION</div>
+            <div class="nb-cover-portrait-brand-sub">STUDY &amp; SYNTHESIS COMPANION</div>
           </div>
         </div>
 
-        <div class="nb-cover-ribbon" style="margin:24px 0 26px 0;"></div>
+        <div class="nb-cover-ribbon" style="margin:20px 0 22px 0;"></div>
 
-        <h1 class="nb-cover-title" style="font-size:32px;margin-bottom:12px;">${nb.title || nb.document_title || 'Study Notebook'}</h1>
-        <div class="nb-cover-subtitle" style="font-size:15.5px;margin-bottom:28px;">${nb.subtitle || 'Personalized Study, Synthesis & Revision Guide'}</div>
+        <h1 class="nb-cover-title" style="font-size:30px;margin-bottom:10px;">${nb.title || nb.document_title || 'Study Notebook'}</h1>
+        <div class="nb-cover-subtitle" style="font-size:14.5px;margin-bottom:24px;">${nb.subtitle || 'Personalized Study, Synthesis &amp; Revision Guide'}</div>
 
         <div class="nb-cover-meta-grid">
           <div class="nb-meta-item">
@@ -2666,7 +2883,7 @@ export function generateNotebookBodyHtml(nb: CompiledNotebook): string {
 
       <div class="nb-cover-footer">
         <span>Deniz · Knowledge + Technology Edition</span>
-        <span>Designed for Deep Comprehension & Long-Term Revision</span>
+        <span>Designed for Deep Comprehension &amp; Long-Term Revision</span>
       </div>
     </div>
   `
@@ -2720,17 +2937,28 @@ export function generateNotebookBodyHtml(nb: CompiledNotebook): string {
     pages.push(tocPageHtml)
   }
 
-  // Content Pages: strict budgeting to guarantee zero clipping or overflow
-  const PAGE_BUDGET = 320
+  // Content Pages: Block-packing page layout with strict orphan prevention and zero slicing
+  const MAX_PAGE_CONTENT_PX = 830
+  const CHAPTER_BANNER_PX = 100
+  const MIN_SPACE_TO_START_SECTION = 220
+
+  interface PageBlockItem {
+    html: string
+    estimatedHeight: number
+    isSectionHeader?: boolean
+    isTakeaway?: boolean
+    sectionNum?: string
+    sectionTitle?: string
+  }
 
   chapters.forEach((ch, chIdx) => {
     const sections = ch.sections || []
     let currentBannerRendered = false
-    let currentSectionsHtml = ''
-    let currentPageWeight = 0
+    let currentBlocks: PageBlockItem[] = []
+    let currentPageUsedPx = 0
 
     const flushPage = () => {
-      if (!currentSectionsHtml) return
+      if (currentBlocks.length === 0) return
 
       const bannerHtml = currentBannerRendered
         ? ''
@@ -2751,7 +2979,7 @@ export function generateNotebookBodyHtml(nb: CompiledNotebook): string {
           <div class="nb-page-content-wrap">
             ${bannerHtml}
             <div class="nb-chapter-body">
-              ${currentSectionsHtml}
+              ${currentBlocks.map((b) => b.html).join('\n')}
             </div>
           </div>
           <div class="nb-page-footer">
@@ -2761,17 +2989,21 @@ export function generateNotebookBodyHtml(nb: CompiledNotebook): string {
         </div>
       `
       pages.push(contentPage)
-      currentSectionsHtml = ''
-      currentPageWeight = 0
+      currentBlocks = []
+      currentPageUsedPx = 0
       currentBannerRendered = true
     }
 
     sections.forEach((sec, sIdx) => {
+      const secNumStr = `${chIdx + 1}.${sIdx + 1}`
+      const secTitleStr = sec.title || 'Untitled Section'
+
       const pageBadge =
         sec.source_pages && sec.source_pages.length
           ? `<span class="nb-source-ref">p. ${sec.source_pages.join(', ')}</span>`
           : ''
 
+      // Clean markdown and extract diagram
       let extractedDiagram = ''
       const cleanedContent = (sec.content || '').replace(
         /```(?:mermaid|flowchart|diagram)\s*\n([\s\S]*?)```/gi,
@@ -2780,110 +3012,187 @@ export function generateNotebookBodyHtml(nb: CompiledNotebook): string {
           return ''
         },
       )
-      const contentHtml = markdownToNotebookHtml(cleanedContent)
 
-      const diagramCode =
-        (sec.diagram && sec.diagram.trim()) ||
-        extractedDiagram ||
-        null
-      const diagramHtml = diagramCode
-        ? `<div class="nb-diagram-card"><div class="nb-diagram-card-title">📐 SYSTEM ARCHITECTURE & VECTOR FLOW</div><div class="nb-diagram-svg-container">${renderDiagramSvg(diagramCode, { maxHeight: 220 })}</div></div>`
-        : ''
+      const sectionItems: PageBlockItem[] = []
 
-      const objectivesHtml =
-        sec.objectives && sec.objectives.length > 0
-          ? `<div class="nb-objectives-box">
+      // 1. Section Header Item
+      sectionItems.push({
+        html: `
+          <header class="nb-section-header">
+            <div class="nb-section-num">${secNumStr}</div>
+            <h3 class="nb-section-title">${secTitleStr}</h3>
+            ${pageBadge}
+          </header>
+        `,
+        estimatedHeight: 48,
+        isSectionHeader: true,
+        sectionNum: secNumStr,
+        sectionTitle: secTitleStr,
+      })
+
+      // 2. Learning Objectives Item (if any)
+      if (sec.objectives && sec.objectives.length > 0) {
+        sectionItems.push({
+          html: `
+            <div class="nb-objectives-box">
               <span class="nb-obj-label">🎯 LEARNING OBJECTIVES</span>
               <ul class="nb-obj-list">
                 ${sec.objectives.map((obj) => `<li>${parseInlineMath(obj)}</li>`).join('')}
               </ul>
-             </div>`
-          : ''
+            </div>
+          `,
+          estimatedHeight: 28 + sec.objectives.length * 19,
+        })
+      }
 
-      const selfAssessmentHtml =
-        sec.self_assessment && sec.self_assessment.length > 0
-          ? `<div class="nb-callout nb-callout-quiz">
-              <div class="nb-callout-header">❓ ACTIVE RECALL & SELF-ASSESSMENT</div>
+      // 3. Atomic Markdown Blocks
+      const contentBlocks = parseNotebookMarkdownBlocks(cleanedContent, sec.title)
+      for (const b of contentBlocks) {
+        sectionItems.push({
+          html: b.html,
+          estimatedHeight: b.estimatedHeight,
+        })
+      }
+
+      // 4. Diagram Item (if any)
+      const diagramCode =
+        (sec.diagram && sec.diagram.trim()) ||
+        extractedDiagram ||
+        null
+      if (diagramCode) {
+        sectionItems.push({
+          html: `
+            <div class="nb-diagram-card">
+              <div class="nb-diagram-card-title">📐 SYSTEM ARCHITECTURE &amp; CONCEPTUAL FLOW</div>
+              <div class="nb-diagram-svg-container">${renderDiagramSvg(diagramCode, { maxHeight: 220 })}</div>
+            </div>
+          `,
+          estimatedHeight: 230,
+        })
+      }
+
+      // 5. Self-Assessment Item (if any)
+      if (sec.self_assessment && sec.self_assessment.length > 0) {
+        sectionItems.push({
+          html: `
+            <div class="nb-callout nb-callout-quiz">
+              <div class="nb-callout-header">❓ ACTIVE RECALL &amp; SELF-ASSESSMENT</div>
               <div class="nb-callout-body">
                 <ul class="nb-ul" style="margin-bottom:0;">
                   ${sec.self_assessment.map((q) => `<li>${parseInlineMath(q)}</li>`).join('')}
                 </ul>
               </div>
-             </div>`
-          : ''
+            </div>
+          `,
+          estimatedHeight: 46 + sec.self_assessment.length * 20,
+        })
+      }
 
-      const takeawayHtml = sec.takeaway?.trim()
-        ? `<div class="nb-callout nb-callout-takeaway">
-            <div class="nb-callout-header">KEY TAKEAWAY</div>
-            <div class="nb-callout-body">${parseInlineMath(sec.takeaway)}</div>
-           </div>`
-        : ''
+      // 6. High-Yield Takeaway Item (if any)
+      if (sec.takeaway?.trim()) {
+        sectionItems.push({
+          html: `
+            <div class="nb-callout nb-callout-takeaway">
+              <div class="nb-callout-header">⚡ HIGH-YIELD TAKEAWAY</div>
+              <div class="nb-callout-body">${parseInlineMath(sec.takeaway)}</div>
+            </div>
+          `,
+          estimatedHeight: 52 + Math.ceil(sec.takeaway.length / 75) * 19,
+          isTakeaway: true,
+        })
+      }
 
-      const sectionHtml = `
-        <article class="nb-section">
-          <header class="nb-section-header">
-            <div class="nb-section-num">${chIdx + 1}.${sIdx + 1}</div>
-            <h3 class="nb-section-title">${sec.title || 'Untitled Section'}</h3>
-            ${pageBadge}
-          </header>
-          <div class="nb-section-content">
-            ${objectivesHtml}
-            ${contentHtml}
-            ${diagramHtml}
-            ${selfAssessmentHtml}
-            ${takeawayHtml}
-          </div>
-        </article>
-      `
+      // Total section height
+      const totalSectionHeight = sectionItems.reduce((acc, it) => acc + it.estimatedHeight, 0)
+      const currentCapacity = currentBannerRendered ? MAX_PAGE_CONTENT_PX : MAX_PAGE_CONTENT_PX - CHAPTER_BANNER_PX
+      const remainingBudget = currentCapacity - currentPageUsedPx
 
-      const weight = estimateSectionWeight(sec)
-      const bannerWeight = currentBannerRendered ? 0 : 100
-
-      if (weight > 320 && (selfAssessmentHtml || takeawayHtml) && contentHtml.length > 300) {
-        // High density section: split across pages to keep typography airy and prevent crowding
-        if (currentSectionsHtml.length > 0) {
+      // Strict Section Orphan Prevention:
+      // If there's already content on the page:
+      if (currentPageUsedPx > 0) {
+        // Condition A: not enough room to start a section + at least 2 substantive blocks
+        if (remainingBudget < MIN_SPACE_TO_START_SECTION) {
           flushPage()
         }
-        // Part 1: Section Header + Objectives + Core Content & Diagram
-        const part1Html = `
-        <article class="nb-section">
-          <header class="nb-section-header">
-            <div class="nb-section-num">${chIdx + 1}.${sIdx + 1}</div>
-            <h3 class="nb-section-title">${sec.title || 'Untitled Section'}</h3>
-            ${pageBadge}
-          </header>
-          <div class="nb-section-content">
-            ${objectivesHtml}
-            ${contentHtml}
-            ${diagramHtml}
-          </div>
-        </article>
-        `
-        currentSectionsHtml += part1Html
-        flushPage()
-
-        // Part 2: Section Continuation + Active Recall & Takeaway
-        const part2Html = `
-        <article class="nb-section">
-          <header class="nb-section-header">
-            <div class="nb-section-num">${chIdx + 1}.${sIdx + 1}b</div>
-            <h3 class="nb-section-title">${sec.title || 'Untitled Section'} (Active Recall & Synthesis)</h3>
-          </header>
-          <div class="nb-section-content">
-            ${selfAssessmentHtml}
-            ${takeawayHtml}
-          </div>
-        </article>
-        `
-        currentSectionsHtml += part2Html
-        currentPageWeight += 120
-      } else {
-        if (currentPageWeight + bannerWeight + weight > PAGE_BUDGET && currentSectionsHtml.length > 0) {
+        // Condition B: the whole section fits on a fresh page, but would be split if started on current page
+        // with less than 50% of the section fitting here
+        else if (totalSectionHeight <= MAX_PAGE_CONTENT_PX && remainingBudget < Math.min(360, totalSectionHeight * 0.5)) {
           flushPage()
         }
+      }
 
-        currentSectionsHtml += sectionHtml
-        currentPageWeight += weight
+      // Pack items into pages with lookahead orphan prevention
+      let hasRenderedSectionHeaderOnCurrentPage = false
+      let k = 0
+
+      while (k < sectionItems.length) {
+        const item = sectionItems[k]
+        const capacity = currentBannerRendered ? MAX_PAGE_CONTENT_PX : MAX_PAGE_CONTENT_PX - CHAPTER_BANNER_PX
+
+        // If this page starts without the section header, add continuation banner
+        if (!hasRenderedSectionHeaderOnCurrentPage && !item.isSectionHeader) {
+          const contHeader: PageBlockItem = {
+            html: `
+              <div class="nb-section-continuation">
+                <span class="nb-section-num">${secNumStr}</span>
+                <span class="nb-section-title">${secTitleStr} (Continued)</span>
+              </div>
+            `,
+            estimatedHeight: 30,
+          }
+          currentBlocks.push(contHeader)
+          currentPageUsedPx += 30
+          hasRenderedSectionHeaderOnCurrentPage = true
+        } else if (item.isSectionHeader) {
+          hasRenderedSectionHeaderOnCurrentPage = true
+        }
+
+        // Check if item fits
+        const fitsNormally = currentPageUsedPx + item.estimatedHeight <= capacity
+
+        if (fitsNormally) {
+          // Lookahead: If placing this item would leave ONLY the takeaway (or a small trailing block < 140px)
+          // stranded on the next page, flush BEFORE this item so the takeaway has substantive preceding context!
+          const remainingAfter = sectionItems.slice(k + 1)
+          const remainingHeightAfter = remainingAfter.reduce((acc, it) => acc + it.estimatedHeight, 0)
+
+          const wouldRemainingFit = currentPageUsedPx + item.estimatedHeight + remainingHeightAfter <= capacity + 45
+
+          if (!wouldRemainingFit && remainingHeightAfter <= 140 && remainingAfter.length <= 2 && currentBlocks.length > 1) {
+            // Flush now so `item` moves to the next page with the takeaway!
+            flushPage()
+            hasRenderedSectionHeaderOnCurrentPage = false
+            continue
+          }
+
+          currentBlocks.push(item)
+          currentPageUsedPx += item.estimatedHeight
+          k++
+        } else {
+          // Doesn't fit normally:
+          // Can we fit it with minor tolerance if it's the takeaway (the last item) to avoid an empty orphaned page?
+          if (k === sectionItems.length - 1 && item.isTakeaway && currentPageUsedPx + item.estimatedHeight <= capacity + 55) {
+            currentBlocks.push(item)
+            currentPageUsedPx += item.estimatedHeight
+            k++
+          } else if (currentBlocks.length <= 1) {
+            // First item on a fresh page must be placed even if it slightly exceeds capacity
+            currentBlocks.push(item)
+            currentPageUsedPx += item.estimatedHeight
+            k++
+          } else {
+            // If the only thing placed from this section on the current page was the section header,
+            // pull the section header off this page so it doesn't sit orphaned at the bottom!
+            if (currentBlocks.length > 0 && currentBlocks[currentBlocks.length - 1].isSectionHeader) {
+              const popped = currentBlocks.pop()!
+              currentPageUsedPx -= popped.estimatedHeight
+            }
+
+            flushPage()
+            hasRenderedSectionHeaderOnCurrentPage = false
+            // item will be processed on next iteration on fresh page
+          }
+        }
       }
     })
 
@@ -2900,6 +3209,7 @@ export function generateNotebookBodyHtml(nb: CompiledNotebook): string {
     })
     .join('\n')
 }
+
 
 /**
  * Saves binary PDF bytes via Tauri native Save File dialog or browser download fallback.
@@ -3023,7 +3333,7 @@ export async function exportCompiledNotebookPdf(
     for (let i = 0; i < pageEls.length; i++) {
       const pageEl = pageEls[i]
       const actualHeight = Math.max(pageEl.scrollHeight, pageEl.offsetHeight, pageHeightPx)
-      const hasOverflow = actualHeight > pageHeightPx + 15
+      const hasOverflow = actualHeight > pageHeightPx + 40
 
       if (hasOverflow) {
         // Multi-page slicing for overflowing content: NEVER LOSE OR CLIP TEXT!

@@ -49,22 +49,18 @@ export const useReader = create<ReaderState>((set, get) => ({
   lastPageStay: 0,
 
   openDocument: async (doc) => {
-    const [pages, sections] = await Promise.all([
-      queryAll<DocumentPage>(
-        'SELECT * FROM document_pages WHERE document_id = ?1 ORDER BY page_number',
-        [doc.id],
-      ),
-      queryAll<DocumentSection>(
-        'SELECT * FROM document_sections WHERE document_id = ?1 ORDER BY order_index',
-        [doc.id],
-      ),
-    ])
+    const pages = await queryAll<DocumentPage>(
+      'SELECT * FROM document_pages WHERE document_id = ?1 ORDER BY page_number',
+      [doc.id],
+    )
+    const sections: DocumentSection[] = []
     void get().recordVisit()
     const sessionId = crypto.randomUUID()
     const { exec, timestamp } = await import('../lib/db')
+    const now = timestamp()
     await exec(
       `INSERT INTO study_sessions (id, document_id, started_at, duration_s) VALUES (?,?,?,0)`,
-      [sessionId, doc.id, timestamp()],
+      [sessionId, doc.id, now],
     )
     const prevDoc = get().document
     const cachedPageStr = typeof localStorage !== 'undefined' ? localStorage.getItem('deniz_last_page_' + doc.id) : null
@@ -72,9 +68,15 @@ export const useReader = create<ReaderState>((set, get) => ({
     const savedPage = (cachedPage > 0)
       ? cachedPage
       : ((prevDoc?.id === doc.id && get().currentPage > 1) ? get().currentPage : (doc.last_page || 1))
-    const startPage = Math.min(savedPage, Math.max(1, pages.length))
+    const maxKnown = pages.length > 0 ? pages.length : (doc.pages > 0 ? doc.pages : Math.max(1, savedPage))
+    const startPage = Math.min(Math.max(1, savedPage), Math.max(1, maxKnown))
     doc.last_page = startPage
-    const currentSectionId = findSectionForPage(sections, startPage)
+    doc.last_opened_at = now
+    void exec('UPDATE documents SET last_page = ?1, last_opened_at = ?2, updated_at = ?2 WHERE id = ?3', [
+      startPage,
+      now,
+      doc.id,
+    ])
 
     const savedPanelOpen = (() => {
       if (typeof localStorage === 'undefined') return prevDoc?.id === doc.id ? get().panelOpen : false
@@ -85,26 +87,43 @@ export const useReader = create<ReaderState>((set, get) => ({
       return prevDoc?.id === doc.id ? get().panelOpen : false
     })()
 
-    const savedOutlineOpen = (() => {
-      if (typeof localStorage === 'undefined') return prevDoc?.id === doc.id ? get().outlineOpen : false
-      const perDoc = localStorage.getItem('deniz_outline_open_' + doc.id)
-      if (perDoc !== null) return perDoc === '1'
-      return prevDoc?.id === doc.id ? get().outlineOpen : false
-    })()
-
     set({
       document: doc,
       pages,
       sections,
       currentPage: startPage,
       sessionId,
-      currentSectionId,
+      currentSectionId: null,
       pageEnteredAt: Date.now(),
       lastPageStay: 0,
-      outlineOpen: savedOutlineOpen,
+      outlineOpen: false,
       panelOpen: savedPanelOpen,
       panelFullscreen: false,
     })
+
+    // Lazily extract text and build RAG chunks in the background when the book is chosen
+    if (pages.length === 0) {
+      void (async () => {
+        try {
+          const { ensureDocumentIndexed } = await import('../lib/importer')
+          const updated = await ensureDocumentIndexed(doc)
+          const indexedPages = await queryAll<DocumentPage>(
+            'SELECT * FROM document_pages WHERE document_id = ?1 ORDER BY page_number',
+            [doc.id],
+          )
+          const activeDoc = get().document
+          if (activeDoc && activeDoc.id === doc.id) {
+            activeDoc.pages = updated.pages
+            activeDoc.word_count = updated.word_count
+            if (indexedPages.length > 0) {
+              set({ pages: indexedPages })
+            }
+          }
+        } catch (err) {
+          console.warn('Background indexing failed:', err)
+        }
+      })()
+    }
   },
 
   closeDocument: () => {
@@ -113,9 +132,12 @@ export const useReader = create<ReaderState>((set, get) => ({
   },
 
   setPage: (page) => {
-    const { pages, sections, pageEnteredAt } = get()
-    if (!pages.length) return
-    const clamped = Math.min(pages.length, Math.max(1, page))
+    const { pages, sections, pageEnteredAt, document: currentDoc } = get()
+    if (!currentDoc && !pages.length) return
+    const maxPages = pages.length > 0
+      ? pages.length
+      : (currentDoc && currentDoc.pages > 0 ? currentDoc.pages : Math.max(1, page))
+    const clamped = Math.min(maxPages, Math.max(1, page))
     const stay = Date.now() - pageEnteredAt
     set({ lastPageStay: stay, currentPage: clamped, pageEnteredAt: Date.now() })
     const currentSectionId = findSectionForPage(sections, clamped)
@@ -134,8 +156,12 @@ export const useReader = create<ReaderState>((set, get) => ({
       // document object: recreating it changes its identity and causes any
       // effect keyed on the document to re-run (e.g. re-loading the file blob).
       const { exec, timestamp } = await_import()
-      void exec('UPDATE documents SET last_page = ?1, last_opened_at = ?2, updated_at = ?2 WHERE id = ?3', [
+      const totalP = pages.length || doc.pages || 0
+      const completion = totalP > 0 ? Math.min(1, Math.max(doc.completion || 0, clamped / totalP)) : (doc.completion || 0)
+      doc.completion = completion
+      void exec('UPDATE documents SET last_page = ?1, completion = ?2, last_opened_at = ?3, updated_at = ?3 WHERE id = ?4', [
         clamped,
+        completion,
         timestamp(),
         doc.id,
       ])

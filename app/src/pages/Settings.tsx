@@ -13,7 +13,7 @@ import { PageHeader } from '../components/layout/AppShell'
 import { KeyRound, Plus, ShieldCheck, Trash2, DownloadCloud, RefreshCw, ArrowDownCircle, Volume2 } from 'lucide-react'
 import { clsx } from 'clsx'
 import { defaultAIStatus, registerOmniRouteKey, isDefaultAIProvider } from '../lib/ai/omniroute'
-import { isLocalBaseUrl } from '../lib/ai/providers'
+import { isLocalBaseUrl, SELECTABLE_AI_MODELS } from '../lib/ai/providers'
 import { useUpdaterStore } from '../lib/updater'
 import { speechService, SPEECH_RATES, type FormattedVoice } from '../lib/speech'
 
@@ -288,17 +288,30 @@ export function SettingsPage() {
                   />
                 </Field>
               )}
-              <div className="flex items-center justify-between">
-                <Select
-                  value={settings.ai_default_strategy}
-                  onChange={(v) => setSettings({ ai_default_strategy: v })}
-                  options={[
-                    { value: 'fast', label: 'Strategy: speed first (cheapest models)' },
-                    { value: 'balanced', label: 'Strategy: balanced quality/cost' },
-                    { value: 'quality', label: 'Strategy: highest quality' },
-                  ]}
-                  className="max-w-xs"
-                />
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <Field label="Default AI Model">
+                  <Select
+                    value={settings.ai_model || 'auto'}
+                    onChange={(v) => setSettings({ ai_model: v })}
+                    options={SELECTABLE_AI_MODELS.map((m) => ({
+                      value: m.id,
+                      label: `${m.label} · ${m.badge}`,
+                    }))}
+                  />
+                </Field>
+                <Field label="Routing Strategy">
+                  <Select
+                    value={settings.ai_default_strategy}
+                    onChange={(v) => setSettings({ ai_default_strategy: v })}
+                    options={[
+                      { value: 'fast', label: 'Strategy: speed first (cheapest models)' },
+                      { value: 'balanced', label: 'Strategy: balanced quality/cost' },
+                      { value: 'quality', label: 'Strategy: highest quality' },
+                    ]}
+                  />
+                </Field>
+              </div>
+              <div className="flex items-center justify-end">
                 <Button
                   onClick={addProvider}
                   disabled={

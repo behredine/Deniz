@@ -517,7 +517,7 @@ export async function compileNotebookAI(
     `3. Enrich sections with active learning callouts: '> **Definition:**', '> **Principle:**', '> **Intuition:**', '> **Worked Example:**', '> **Warning:**'.\n` +
     `4. Format mathematical expressions with standard LaTeX ($...$ inline, $$...$$ display with &= alignment).\n` +
     `5. For each section, provide 1-2 measurable 'objectives' and 1-2 'self_assessment' active recall questions.\n` +
-    `6. MANDATORY VECTOR DIAGRAM FOR EVERY SECTION: The presentation deck and study notes must be 100% complete with ZERO user effort required. For EVERY section, you MUST generate an informative, valid Mermaid diagram in 'diagram' (e.g. "graph LR\\n  A[...] --> B[...]") visualizing the sequence, conceptual hierarchy, data flow, or comparative logic. NEVER leave 'diagram' null or empty.\n` +
+    `6. DIAGRAMS ARE STRICTLY SELECTIVE (NOT MANDATORY): Only include a diagram in 'diagram' if the section genuinely represents a multi-stage system architecture, data flow, pipeline, or state machine (e.g. "graph TD\\n  A[...] --> B[...]"). For general concepts, programming language features, syntax, mathematical derivations, or prose principles, set 'diagram' to null. Never force or invent artificial diagrams.\n` +
     `7. Provide a memorable, authoritative 1-sentence 'takeaway' for each section.\n\n` +
     `Notes Collection:\n${JSON.stringify(notesDigest, null, 2)}`
 

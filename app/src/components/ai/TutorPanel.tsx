@@ -7,11 +7,33 @@ import { useAI } from '../../stores/useAI'
 import { useReader } from '../../stores/useReader'
 import { useApp } from '../../stores/useApp'
 import { askAI, generateStudyNote } from '../../lib/ai'
+import { SELECTABLE_AI_MODELS } from '../../lib/ai/providers'
 import { retrieveContext } from '../../lib/retrieval'
 import { saveGeneratedNote } from '../../lib/notes'
 import { useNotes } from '../../stores/useNotes'
-import { Button } from '../ui/button'
-import { X, Send, Loader2, ChevronDown, RotateCcw, History, BookMarked, Check, Maximize2, Minimize2, Volume2, Square, Pause, Play, ArrowDown } from 'lucide-react'
+import {
+  X,
+  Loader2,
+  ChevronDown,
+  RotateCcw,
+  History,
+  BookMarked,
+  Check,
+  Maximize2,
+  Minimize2,
+  Volume2,
+  Square,
+  Pause,
+  Play,
+  ArrowDown,
+  Copy,
+  ThumbsUp,
+  ThumbsDown,
+  RefreshCw,
+  Sparkles,
+  ArrowUp,
+  BookmarkPlus,
+} from 'lucide-react'
 import { clsx } from 'clsx'
 import { BrandIcon } from '../ui/BrandIcon'
 import { FormattedMessage } from './FormattedMessage'
@@ -56,6 +78,7 @@ export function TutorPanel({
     setThinking,
   } = useTutorState()
   const settings = useApp((s) => s.settings)
+  const setSettings = useApp((s) => s.setSettings)
   const [input, setInput] = useState('')
   const [contextText, setContextText] = useState('')
   const [selectedText, setSelectedText] = useState<string | null>(null)
@@ -66,10 +89,67 @@ export function TutorPanel({
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null)
   const [isPaused, setIsPaused] = useState<boolean>(false)
   const [speechRate, setSpeechRate] = useState<number>(() => speechService.getRate())
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null)
+  const [savedNoteMsgIds, setSavedNoteMsgIds] = useState<Record<string, boolean>>({})
+  const [feedbackByMsg, setFeedbackByMsg] = useState<Record<string, 'up' | 'down'>>({})
+  const [showModelMenu, setShowModelMenu] = useState(false)
+  const modelMenuRef = useRef<HTMLDivElement>(null)
   const endRef = useRef<HTMLDivElement>(null)
   const scrollContainerRef = useRef<HTMLDivElement>(null)
   const [showScrollBottom, setShowScrollBottom] = useState(false)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+
+  const currentModelInfo =
+    SELECTABLE_AI_MODELS.find((m) => m.id === (settings.ai_model || 'auto')) || SELECTABLE_AI_MODELS[0]
+
+  useEffect(() => {
+    if (!showModelMenu) return
+    const handleClickOutside = (e: MouseEvent) => {
+      if (modelMenuRef.current && !modelMenuRef.current.contains(e.target as Node)) {
+        setShowModelMenu(false)
+      }
+    }
+    window.addEventListener('mousedown', handleClickOutside)
+    return () => window.removeEventListener('mousedown', handleClickOutside)
+  }, [showModelMenu])
+
+  const handleCopyMessage = useCallback(async (id: string, content: string) => {
+    try {
+      await navigator.clipboard.writeText(content)
+      setCopiedMsgId(id)
+      setTimeout(() => {
+        setCopiedMsgId((prev) => (prev === id ? null : prev))
+      }, 2000)
+    } catch (err) {
+      console.warn('Clipboard copy failed:', err)
+    }
+  }, [])
+
+  const handleSaveMessageAsNote = useCallback(
+    async (msgId: string, content: string) => {
+      if (!document || savedNoteMsgIds[msgId]) return
+      try {
+        const headingMatch = content.match(/^#{1,3}\s+(.+)$/m)
+        const rawTitle = headingMatch
+          ? headingMatch[1].replace(/📝\s*Study Note:\s*/i, '').trim()
+          : content.split('\n')[0]?.replace(/[*#>`]/g, '').trim().slice(0, 60) || 'AI Chat Note'
+        const sec = useReader.getState().sections.find((s) => s.id === currentSectionId)
+        await saveGeneratedNote({
+          documentId: document.id,
+          title: rawTitle,
+          content,
+          pageNumber: pageNumber || document.last_page,
+          chapterTitle: sec?.title,
+          tags: ['chat-note'],
+        })
+        await useNotes.getState().loadNotes(document.id)
+        setSavedNoteMsgIds((prev) => ({ ...prev, [msgId]: true }))
+      } catch (err) {
+        console.warn('Save message as note failed:', err)
+      }
+    },
+    [document, currentSectionId, pageNumber, savedNoteMsgIds],
+  )
 
   const scrollToBottom = useCallback((behavior: ScrollBehavior = 'smooth') => {
     if (scrollContainerRef.current) {
@@ -576,17 +656,24 @@ export function TutorPanel({
             </div>
           )}
 
-          {messages.map((m) => {
+          {messages.map((m, idx) => {
             const isNoteMessage =
               m.role === 'assistant' &&
               (m.content.startsWith('### 📝 Study Note:') ||
                 (m.context_json && m.context_json.includes('"is_note":true')))
 
+            const precedingUserMsg =
+              m.role === 'assistant'
+                ? [...messages.slice(0, idx)].reverse().find((prev) => prev.role === 'user')
+                : undefined
+
+            const isNoteSaved = isNoteMessage || !!savedNoteMsgIds[m.id]
+
             return (
               <div
                 key={m.id}
                 className={clsx(
-                  'max-w-[94%] rounded-xl px-3.5 py-2.5 text-[13px] leading-relaxed shadow-xs transition-all',
+                  'group max-w-[95%] rounded-xl px-3.5 py-2.5 text-[13px] leading-relaxed shadow-xs transition-all',
                   m.role === 'user'
                     ? 'ml-auto bg-slate-800 text-white shadow-sm dark:bg-slate-700'
                     : isNoteMessage
@@ -596,11 +683,16 @@ export function TutorPanel({
               >
                 {m.role === 'assistant' && (
                   <div className="flex items-center justify-between gap-1.5 mb-2 pb-1 border-b border-slate-200/50 dark:border-slate-700/50 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1.5 min-w-0">
                       <BrandIcon variant="small" size={14} className="shrink-0" />
-                      <span>Deniz Assistant</span>
+                      <span className="truncate">Deniz Assistant</span>
+                      {m.model && (
+                        <span className="rounded bg-slate-200/70 dark:bg-slate-700/70 px-1.5 py-0.2 text-[9.5px] font-normal text-slate-500 dark:text-slate-400 truncate max-w-[125px]">
+                          {m.model.replace(/^pollinations:/, '')}
+                        </span>
+                      )}
                     </div>
-                    <div className="flex items-center gap-1 font-normal">
+                    <div className="flex items-center gap-1 font-normal shrink-0">
                       {speakingMsgId === m.id ? (
                         <div className="flex items-center gap-1.5 bg-emerald-500/10 dark:bg-emerald-500/20 rounded-md px-2 py-0.5 border border-emerald-500/30">
                           <button
@@ -679,6 +771,148 @@ export function TutorPanel({
                       <BookMarked size={12} />
                       <span>Open in Notebook</span>
                     </button>
+                  </div>
+                )}
+
+                {m.role === 'assistant' && (
+                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1 border-t border-slate-200/60 pt-2 dark:border-slate-700/50 text-slate-400 dark:text-slate-400">
+                    <div className="flex flex-wrap items-center gap-0.5">
+                      {/* Copy response button */}
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyMessage(m.id, m.content)}
+                        className={clsx(
+                          'flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer',
+                          copiedMsgId === m.id
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            : 'hover:bg-slate-200/70 hover:text-slate-700 dark:hover:bg-slate-700/70 dark:hover:text-slate-200',
+                        )}
+                        title="Copy response"
+                        aria-label="Copy response"
+                      >
+                        {copiedMsgId === m.id ? <Check size={12} strokeWidth={2.4} /> : <Copy size={12} />}
+                        <span>{copiedMsgId === m.id ? 'Copied' : 'Copy'}</span>
+                      </button>
+
+                      {/* Voice Reader in bottom bar as well */}
+                      {speakingMsgId === m.id ? (
+                        <div className="flex items-center gap-1 rounded-md bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                          <button
+                            type="button"
+                            onClick={() => speechService.speak(m.id, m.content)}
+                            className="flex items-center gap-1 cursor-pointer"
+                            title={isPaused ? 'Resume reading' : 'Pause reading'}
+                          >
+                            {isPaused ? <Play size={11} className="fill-current" /> : <Pause size={11} className="fill-current" />}
+                            <span>{isPaused ? 'Resume' : 'Pause'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={cycleSpeechRate}
+                            className="rounded bg-emerald-600/20 px-1 text-[10px] font-bold cursor-pointer"
+                            title="Change reading speed"
+                          >
+                            {speechRate}x
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => speechService.stop()}
+                            className="hover:text-rose-500 ml-0.5 cursor-pointer"
+                            title="Stop reading"
+                          >
+                            <Square size={10} className="fill-current" />
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => speechService.speak(m.id, m.content)}
+                          className="flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium hover:bg-slate-200/70 hover:text-slate-700 dark:hover:bg-slate-700/70 dark:hover:text-slate-200 transition-colors cursor-pointer"
+                          title={`Read aloud (${speechRate}x)`}
+                          aria-label="Read aloud"
+                        >
+                          <Volume2 size={12} />
+                          <span>Read</span>
+                        </button>
+                      )}
+
+                      {/* Save to Notebook button */}
+                      {document && (
+                        <button
+                          type="button"
+                          onClick={() => void handleSaveMessageAsNote(m.id, m.content)}
+                          disabled={isNoteSaved}
+                          className={clsx(
+                            'flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer',
+                            isNoteSaved
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'hover:bg-slate-200/70 hover:text-slate-700 dark:hover:bg-slate-700/70 dark:hover:text-slate-200',
+                          )}
+                          title={isNoteSaved ? 'Saved in Notebook' : 'Save response to Notebook'}
+                          aria-label="Save response to Notebook"
+                        >
+                          {isNoteSaved ? <Check size={12} strokeWidth={2.4} /> : <BookmarkPlus size={12} />}
+                          <span>{isNoteSaved ? 'Saved' : 'Save Note'}</span>
+                        </button>
+                      )}
+
+                      {/* Regenerate response button */}
+                      {precedingUserMsg && (
+                        <button
+                          type="button"
+                          onClick={() => void ask(precedingUserMsg.content)}
+                          disabled={thinking || !hasProvider}
+                          className="flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium hover:bg-slate-200/70 hover:text-slate-700 disabled:opacity-40 dark:hover:bg-slate-700/70 dark:hover:text-slate-200 transition-colors cursor-pointer"
+                          title="Regenerate response"
+                          aria-label="Regenerate response"
+                        >
+                          <RefreshCw size={12} />
+                          <span>Retry</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Helpful / Not helpful feedback buttons */}
+                    <div className="flex items-center gap-0.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setFeedbackByMsg((prev) => ({
+                            ...prev,
+                            [m.id]: prev[m.id] === 'up' ? undefined! : 'up',
+                          }))
+                        }
+                        className={clsx(
+                          'flex h-6 w-6 items-center justify-center rounded-md transition-colors cursor-pointer',
+                          feedbackByMsg[m.id] === 'up'
+                            ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                            : 'hover:bg-slate-200/70 hover:text-slate-700 dark:hover:bg-slate-700/70 dark:hover:text-slate-200',
+                        )}
+                        title="Good response"
+                        aria-label="Good response"
+                      >
+                        <ThumbsUp size={11.5} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setFeedbackByMsg((prev) => ({
+                            ...prev,
+                            [m.id]: prev[m.id] === 'down' ? undefined! : 'down',
+                          }))
+                        }
+                        className={clsx(
+                          'flex h-6 w-6 items-center justify-center rounded-md transition-colors cursor-pointer',
+                          feedbackByMsg[m.id] === 'down'
+                            ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                            : 'hover:bg-slate-200/70 hover:text-slate-700 dark:hover:bg-slate-700/70 dark:hover:text-slate-200',
+                        )}
+                        title="Poor response"
+                        aria-label="Poor response"
+                      >
+                        <ThumbsDown size={11.5} />
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>
@@ -767,15 +1001,24 @@ export function TutorPanel({
           </div>
         )}
 
-        <div className="flex items-end gap-2">
+        {/* ChatGPT / Codex style rounded composer box */}
+        <div className="relative rounded-2xl border border-slate-200/90 bg-slate-50/75 p-2 shadow-xs transition-all focus-within:border-teal-500/80 focus-within:bg-white focus-within:ring-2 focus-within:ring-teal-500/15 dark:border-slate-700/80 dark:bg-slate-800/80 dark:focus-within:border-teal-500/70 dark:focus-within:bg-slate-800">
           <textarea
             ref={textareaRef}
             value={input}
-            onChange={(e) => setInput(e.target.value)}
+            onChange={(e) => {
+              setInput(e.target.value)
+              const el = e.target
+              el.style.height = 'auto'
+              el.style.height = `${Math.min(el.scrollHeight, 132)}px`
+            }}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault()
                 void ask(input)
+                if (textareaRef.current) {
+                  textareaRef.current.style.height = 'auto'
+                }
               }
             }}
             rows={1}
@@ -783,14 +1026,227 @@ export function TutorPanel({
               hasProvider
                 ? selectedText
                   ? 'Ask anything about this selection…'
-                  : 'Ask anything, or discuss this book…'
+                  : 'Ask anything, or type /note to save a study note…'
                 : 'Configure an AI provider first'
             }
-            className="max-h-28 min-h-[36px] flex-1 resize-none rounded-md border border-slate-300 bg-white px-3 py-2 text-[13px] focus:outline-none focus:ring-2 focus:ring-teal-600/25 focus:border-teal-600 dark:border-slate-600 dark:bg-slate-800"
+            className="max-h-32 min-h-[36px] w-full resize-none bg-transparent px-2 py-1 text-[13px] leading-relaxed text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100 dark:placeholder:text-slate-500"
           />
-          <Button size="icon" onClick={() => ask(input)} disabled={!input.trim() || !hasProvider} aria-label="Send">
-            {thinking ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
-          </Button>
+
+          <div className="mt-1 flex items-center justify-between gap-1.5 border-t border-slate-200/50 pt-1.5 px-1 dark:border-slate-700/50">
+            <div className="flex items-center gap-1.5 min-w-0">
+              {/* Model Selector Pill & Popover (synced with Settings) */}
+              <div ref={modelMenuRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => setShowModelMenu((prev) => !prev)}
+                  className={clsx(
+                    'flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer max-w-[190px]',
+                    showModelMenu
+                      ? 'border-teal-500/60 bg-teal-50 text-teal-800 dark:border-teal-500/50 dark:bg-teal-950/50 dark:text-teal-200'
+                      : 'border-slate-200/90 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-100/80 dark:border-slate-700 dark:bg-slate-900/70 dark:text-slate-300 dark:hover:bg-slate-700/70',
+                  )}
+                  title={`Current model: ${currentModelInfo.label} (${currentModelInfo.description})`}
+                  aria-label="Select AI Model"
+                >
+                  <Sparkles size={11.5} className="shrink-0 text-teal-600 dark:text-teal-400" />
+                  <span className="truncate">{currentModelInfo.shortLabel}</span>
+                  <ChevronDown
+                    size={11}
+                    className={clsx('shrink-0 text-slate-400 transition-transform', showModelMenu && 'rotate-180')}
+                  />
+                </button>
+
+                {showModelMenu && (
+                  <div className="absolute bottom-full left-0 z-30 mb-2 w-72 max-h-80 overflow-y-auto rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700 dark:bg-slate-900 animate-in fade-in slide-in-from-bottom-2 duration-150">
+                    <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                      Recommended
+                    </div>
+                    {SELECTABLE_AI_MODELS.filter((m) => m.family === 'auto').map((m) => {
+                      const active = (settings.ai_model || 'auto') === m.id
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => {
+                            void setSettings({ ai_model: m.id })
+                            setShowModelMenu(false)
+                          }}
+                          className={clsx(
+                            'flex w-full items-start justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors cursor-pointer',
+                            active
+                              ? 'bg-teal-50/90 text-teal-900 dark:bg-teal-950/50 dark:text-teal-100'
+                              : 'hover:bg-slate-100 dark:hover:bg-slate-800/80',
+                          )}
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[11.5px] font-semibold truncate">{m.label}</span>
+                              <span className="rounded bg-emerald-500/15 px-1.5 py-0.2 text-[9.5px] font-semibold text-emerald-700 dark:text-emerald-300">
+                                {m.badge}
+                              </span>
+                            </div>
+                            <div className="text-[10px] text-slate-400 dark:text-slate-400 line-clamp-1">
+                              {m.description}
+                            </div>
+                          </div>
+                          {active && <Check size={13} className="mt-0.5 shrink-0 text-teal-600 dark:text-teal-400" />}
+                        </button>
+                      )
+                    })}
+
+                    <div className="mt-1.5 border-t border-slate-100 pt-1.5 px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:border-slate-800 dark:text-slate-500">
+                      Free Non-Gemini Models (No Key)
+                    </div>
+                    {SELECTABLE_AI_MODELS.filter((m) => m.family === 'free-non-gemini').map((m) => {
+                      const active = settings.ai_model === m.id
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => {
+                            void setSettings({ ai_model: m.id })
+                            setShowModelMenu(false)
+                          }}
+                          className={clsx(
+                            'flex w-full items-start justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors cursor-pointer',
+                            active
+                              ? 'bg-teal-50/90 text-teal-900 dark:bg-teal-950/50 dark:text-teal-100'
+                              : 'hover:bg-slate-100 dark:hover:bg-slate-800/80',
+                          )}
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[11.5px] font-semibold truncate">{m.label}</span>
+                              <span className="rounded bg-violet-500/15 px-1.5 py-0.2 text-[9.5px] font-semibold text-violet-700 dark:text-violet-300">
+                                {m.badge}
+                              </span>
+                            </div>
+                            <div className="text-[10px] text-slate-400 dark:text-slate-400 line-clamp-1">
+                              {m.description}
+                            </div>
+                          </div>
+                          {active && <Check size={13} className="mt-0.5 shrink-0 text-teal-600 dark:text-teal-400" />}
+                        </button>
+                      )
+                    })}
+
+                    <div className="mt-1.5 border-t border-slate-100 pt-1.5 px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:border-slate-800 dark:text-slate-500">
+                      High-Quota Gemini Free Pools
+                    </div>
+                    {SELECTABLE_AI_MODELS.filter((m) => m.family === 'gemini-free').map((m) => {
+                      const active = settings.ai_model === m.id
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => {
+                            void setSettings({ ai_model: m.id })
+                            setShowModelMenu(false)
+                          }}
+                          className={clsx(
+                            'flex w-full items-start justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors cursor-pointer',
+                            active
+                              ? 'bg-teal-50/90 text-teal-900 dark:bg-teal-950/50 dark:text-teal-100'
+                              : 'hover:bg-slate-100 dark:hover:bg-slate-800/80',
+                          )}
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[11.5px] font-semibold truncate">{m.label}</span>
+                              <span className="rounded bg-sky-500/15 px-1.5 py-0.2 text-[9.5px] font-semibold text-sky-700 dark:text-sky-300">
+                                {m.badge}
+                              </span>
+                            </div>
+                            <div className="text-[10px] text-slate-400 dark:text-slate-400 line-clamp-1">
+                              {m.description}
+                            </div>
+                          </div>
+                          {active && <Check size={13} className="mt-0.5 shrink-0 text-teal-600 dark:text-teal-400" />}
+                        </button>
+                      )
+                    })}
+
+                    <div className="mt-1.5 border-t border-slate-100 pt-1.5 px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:border-slate-800 dark:text-slate-500">
+                      Groq & OpenRouter Free Models
+                    </div>
+                    {SELECTABLE_AI_MODELS.filter((m) => m.family === 'groq-openrouter').map((m) => {
+                      const active = settings.ai_model === m.id
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => {
+                            void setSettings({ ai_model: m.id })
+                            setShowModelMenu(false)
+                          }}
+                          className={clsx(
+                            'flex w-full items-start justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors cursor-pointer',
+                            active
+                              ? 'bg-teal-50/90 text-teal-900 dark:bg-teal-950/50 dark:text-teal-100'
+                              : 'hover:bg-slate-100 dark:hover:bg-slate-800/80',
+                          )}
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[11.5px] font-semibold truncate">{m.label}</span>
+                              <span className="rounded bg-amber-500/15 px-1.5 py-0.2 text-[9.5px] font-semibold text-amber-700 dark:text-amber-300">
+                                {m.badge}
+                              </span>
+                            </div>
+                            <div className="text-[10px] text-slate-400 dark:text-slate-400 line-clamp-1">
+                              {m.description}
+                            </div>
+                          </div>
+                          {active && <Check size={13} className="mt-0.5 shrink-0 text-teal-600 dark:text-teal-400" />}
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Quick /note command helper button */}
+              <button
+                type="button"
+                onClick={() => {
+                  if (input.trim().toLowerCase().startsWith('/note')) {
+                    void ask(input)
+                  } else if (input.trim()) {
+                    void ask(`/note ${input.trim()}`)
+                  } else {
+                    setInput('/note ')
+                    textareaRef.current?.focus()
+                  }
+                }}
+                disabled={thinking || !hasProvider}
+                className="flex items-center gap-1 rounded-full border border-slate-200/90 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:border-teal-400 hover:text-teal-700 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-900/70 dark:text-slate-300 dark:hover:border-teal-600 dark:hover:text-teal-300 transition-colors cursor-pointer"
+                title="Create a structured study note (/note)"
+              >
+                <span>📝 /note</span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                void ask(input)
+                if (textareaRef.current) {
+                  textareaRef.current.style.height = 'auto'
+                }
+              }}
+              disabled={!input.trim() || !hasProvider || thinking}
+              aria-label="Send message"
+              title="Send (Enter)"
+              className={clsx(
+                'flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-all cursor-pointer',
+                input.trim() && hasProvider && !thinking
+                  ? 'bg-teal-600 text-white shadow-xs hover:bg-teal-700 active:scale-95'
+                  : 'bg-slate-200 text-slate-400 dark:bg-slate-700 dark:text-slate-500 cursor-not-allowed',
+              )}
+            >
+              {thinking ? <Loader2 size={14} className="animate-spin" /> : <ArrowUp size={15} strokeWidth={2.5} />}
+            </button>
+          </div>
         </div>
       </div>
     </div>

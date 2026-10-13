@@ -222,3 +222,181 @@ pub fn save_page_visit(
     .map_err(|e| e.to_string())?;
     Ok(())
 }
+
+#[derive(serde::Serialize, Clone)]
+pub struct LocalPdfEntry {
+    pub path: String,
+    pub title: String,
+    pub file_size: u64,
+    pub modified_ms: u64,
+    pub folder: String,
+}
+
+fn should_skip_dir(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    if lower.starts_with('.') || lower.starts_with('$') || lower.starts_with('_') {
+        return true;
+    }
+    matches!(
+        lower.as_str(),
+        "appdata"
+            | "node_modules"
+            | "target"
+            | "dist"
+            | "build"
+            | "vendor"
+            | "windows"
+            | "program files"
+            | "program files (x86)"
+            | "programdata"
+            | "system volume information"
+            | "library"
+            | "applications"
+            | "venv"
+            | "env"
+            | "__pycache__"
+            | "local settings"
+            | "application data"
+            | "Saved Games"
+            | "saved games"
+            | "contacts"
+            | "searches"
+            | "links"
+            | "music"
+            | "pictures"
+            | "videos"
+            | "3d objects"
+            | "release_v1.0.0"
+            | "release_v1.0.1"
+            | "release_v1.0.2"
+            | "release_v1.0.3"
+            | "release_v1.0.4"
+    )
+}
+
+fn walk_for_pdfs(
+    dir: & std::path::Path,
+    depth: usize,
+    max_depth: usize,
+    seen: &mut std::collections::HashSet<String>,
+    out: &mut Vec<LocalPdfEntry>,
+) {
+    if depth > max_depth || out.len() >= 600 {
+        return;
+    }
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(_) => return,
+    };
+    for entry in entries.flatten() {
+        if out.len() >= 600 {
+            break;
+        }
+        let path = entry.path();
+        let file_type = match entry.file_type() {
+            Ok(ft) => ft,
+            Err(_) => continue,
+        };
+        if file_type.is_symlink() {
+            continue;
+        }
+        if file_type.is_dir() {
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                if !should_skip_dir(name) {
+                    walk_for_pdfs(&path, depth + 1, max_depth, seen, out);
+                }
+            }
+        } else if file_type.is_file() {
+            let is_pdf = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("pdf"))
+                .unwrap_or(false);
+            if !is_pdf {
+                continue;
+            }
+            let normalized = path.to_string_lossy().replace('\\', "/");
+            let key = normalized.to_lowercase();
+            if seen.contains(&key) {
+                continue;
+            }
+            let meta = match entry.metadata() {
+                Ok(m) => m,
+                Err(_) => continue,
+            };
+            let file_size = meta.len();
+            if file_size < 100 {
+                continue;
+            }
+            seen.insert(key);
+            let title = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Untitled")
+                .to_string();
+            let folder = path
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str())
+                .unwrap_or("Computer")
+                .to_string();
+            let modified_ms = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            out.push(LocalPdfEntry {
+                path: normalized,
+                title,
+                file_size,
+                modified_ms,
+                folder,
+            });
+        }
+    }
+}
+
+#[tauri::command]
+pub fn scan_local_pdfs() -> Result<Vec<LocalPdfEntry>, String> {
+    let home = std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .map(PathBuf::from)
+        .map_err(|_| "Could not resolve user home directory".to_string())?;
+
+    let mut seen = std::collections::HashSet::new();
+    let mut results = Vec::new();
+
+    // Scan priority folders first so user documents/downloads/desktop are always captured first.
+    let priority_dirs = [
+        home.join("Downloads"),
+        home.join("Documents"),
+        home.join("Desktop"),
+        home.join("OneDrive").join("Documents"),
+        home.join("OneDrive").join("Desktop"),
+        home.join("OneDrive"),
+    ];
+
+    for dir in &priority_dirs {
+        if dir.is_dir() {
+            walk_for_pdfs(dir, 0, 5, &mut seen, &mut results);
+        }
+    }
+
+    // Walk remaining user home subdirectories.
+    if home.is_dir() {
+        walk_for_pdfs(&home, 0, 4, &mut seen, &mut results);
+    }
+
+    results.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms));
+    Ok(results)
+}
+
+#[tauri::command]
+pub fn read_local_file_bytes(path: String) -> Result<Vec<u8>, String> {
+    let p = PathBuf::from(&path);
+    if !p.exists() || !p.is_file() {
+        return Err("File not found".into());
+    }
+    std::fs::read(&p).map_err(|e| e.to_string())
+}

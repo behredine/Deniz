@@ -3,7 +3,7 @@
 
 import type { DocFormat } from '../../types'
 import type { ParsedDocument } from './common'
-import { buildChunks, inferSections, countWords } from './common'
+import { buildChunks, countWords } from './common'
 import { parsePdf } from './pdf'
 import { parseEpub } from './epub'
 import { parseDocx } from './docx'
@@ -53,37 +53,17 @@ export async function ingestDocument(file: File, title?: string): Promise<Parsed
       break
   }
 
-  // Structural analysis (deterministic).
-  const structural = parsed.sections.length > 0
-    ? { sections: parsed.sections, pageToSection: mapPagesToSections(parsed.pages, parsed.sections) }
-    : inferSections(parsed.pages)
-  const { sections, pageToSection } = structural
-  const chunks = buildChunks(parsed.pages, sections)
-
-  // Recalculate word count from actual extracted text.
+  // Fast RAG chunk building (outline/section inference bypassed for speed).
+  const chunks = buildChunks(parsed.pages, [])
   const word_count = parsed.pages.reduce((a, p) => a + countWords(p.text), 0)
 
   return {
     ...parsed,
-    title: parsed.title === 'Untitled' && title ? title : parsed.title,
-    sections,
+    title: (!parsed.title || parsed.title === 'Untitled') && title ? title : parsed.title,
+    sections: [],
     chunks,
     word_count,
-    pages: parsed.pages.map((p, i) => ({
-      ...p,
-      section_id: pageToSection.get(p.page_number) ?? sections.find((s) => i >= s.start_offset)?.title,
-    })),
   }
-}
-
-function mapPagesToSections(pages: ParsedDocument['pages'], sections: ParsedDocument['sections']): Map<number, string> {
-  const result = new Map<number, string>()
-  for (const page of pages) {
-    const candidates = sections.filter((section) => (section.start_page ?? 1) <= page.page_number)
-    const section = candidates[candidates.length - 1]
-    if (section) result.set(page.page_number, section.title)
-  }
-  return result
 }
 
 export async function ingestFromBuffer(

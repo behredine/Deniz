@@ -58,6 +58,8 @@ pub fn run() {
             db::commands::documents::get_sections,
             db::commands::documents::get_chunks,
             db::commands::documents::save_page_visit,
+            db::commands::documents::scan_local_pdfs,
+            db::commands::documents::read_local_file_bytes,
             db::commands::settings::get_setting,
             db::commands::settings::set_setting,
             db::commands::settings::get_settings,

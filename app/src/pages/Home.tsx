@@ -30,7 +30,7 @@ export function HomePage() {
     })()
   }, [refresh])
 
-  const lastDoc = documents[0]
+  const lastDoc = documents.find((d) => Boolean(d.last_opened_at) || d.last_page > 1 || d.completion > 0) ?? documents[0]
   const recents = documents.slice(0, 4)
 
   return (
@@ -104,7 +104,9 @@ export function HomePage() {
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-sm font-medium">{d.title}</div>
                   <div className="text-[11px] text-slate-400">
-                    {d.pages} pages · {Math.round(d.completion * 100)}% complete
+                    {d.pages > 0
+                      ? `${d.pages} pages · ${Math.round(d.completion * 100)}% complete`
+                      : `${d.format.toUpperCase()} · Ready to open`}
                   </div>
                 </div>
                 <ArrowRight size={14} className="text-slate-300" />

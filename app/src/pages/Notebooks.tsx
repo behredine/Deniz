@@ -7,6 +7,7 @@ import { useApp } from '../stores/useApp'
 import { useLibrary } from '../stores/useLibrary'
 import { useNotes } from '../stores/useNotes'
 import { useAI } from '../stores/useAI'
+import { useReader } from '../stores/useReader'
 import { Card, CardBody } from '../components/ui/card'
 import { Button } from '../components/ui/button'
 import { PageHeader } from '../components/layout/AppShell'
@@ -54,26 +55,31 @@ export function NotebooksPage({ documentId }: { documentId?: string }) {
   const settings = useApp((s) => s.settings)
   const activeProvider = useAI((s) => s.activeProvider)
   const { documents } = useLibrary()
+  const readerDocument = useReader((s) => s.document)
 
-  // Selected document for notes
+  // Selected document for notes: default to current reading section book if available
   const [selectedDocId, setSelectedDocId] = useState<string>(() => {
     if (documentId && documents.some((d) => d.id === documentId)) return documentId
+    if (readerDocument?.id && documents.some((d) => d.id === readerDocument.id)) return readerDocument.id
     return documents[0]?.id ?? ''
   })
 
-  // Sync selectedDocId when documentId prop changes
+  // Sync selectedDocId when documentId prop or reader document changes
   useEffect(() => {
     if (documentId && documents.some((d) => d.id === documentId)) {
       setSelectedDocId(documentId)
+    } else if (!documentId && readerDocument?.id && documents.some((d) => d.id === readerDocument.id) && !selectedDocId) {
+      setSelectedDocId(readerDocument.id)
     }
-  }, [documentId, documents])
+  }, [documentId, readerDocument?.id, documents, selectedDocId])
 
-  // If initial selection is empty and documents load, pick the first document
+  // If initial selection is empty and documents load, pick the reader book first, then fallback to first document
   useEffect(() => {
     if (!selectedDocId && documents.length > 0) {
-      setSelectedDocId(documents[0].id)
+      const activeReaderDoc = readerDocument?.id && documents.find((d) => d.id === readerDocument.id)
+      setSelectedDocId(activeReaderDoc ? activeReaderDoc.id : documents[0].id)
     }
-  }, [selectedDocId, documents])
+  }, [selectedDocId, documents, readerDocument?.id])
 
   // Notes state
   const {
@@ -113,7 +119,7 @@ export function NotebooksPage({ documentId }: { documentId?: string }) {
   const [showCompileModal, setShowCompileModal] = useState(false)
   const [exportingPdf, setExportingPdf] = useState(false)
   const [exportSuccess, setExportSuccess] = useState(false)
-  const [exportLayout, setExportLayout] = useState<'slides' | 'document'>('slides')
+  const [exportLayout, setExportLayout] = useState<'slides' | 'document'>('document')
 
   // ── Presentation Slide Studio State ──────────────────────────
   const [activeSlideIndex, setActiveSlideIndex] = useState(0)
@@ -552,7 +558,7 @@ export function NotebooksPage({ documentId }: { documentId?: string }) {
                       >
                         {documents.map((d) => (
                           <option key={d.id} value={d.id} className="dark:bg-slate-900">
-                            {d.title}
+                            {d.title} {d.id === readerDocument?.id ? '★ (Currently Reading)' : ''}
                           </option>
                         ))}
                       </select>
@@ -1233,52 +1239,75 @@ export function NotebooksPage({ documentId }: { documentId?: string }) {
                       <div className="w-full max-w-[880px] flex-1 min-h-[420px] bg-white rounded-xl shadow-2xl border border-slate-200/90 overflow-hidden flex flex-col p-6 sm:p-7 text-slate-800 relative shrink-0">
                         {activeSlide?.type === 'cover' ? (
                           /* Cover Slide Canvas */
-                          <div className="flex-1 flex flex-col justify-between -m-6 sm:-m-7 p-7 sm:p-8 bg-gradient-to-br from-[#0B1220] via-[#0F172A] to-[#1E293B] text-white border border-emerald-500/20">
+                          <div className="flex-1 flex flex-col justify-between -m-6 sm:-m-7 p-7 sm:p-8 bg-gradient-to-br from-[#064e3b] via-[#065f46] to-[#047857] text-white border border-emerald-400/30 rounded-xl">
                             <div className="flex items-center justify-between">
                               <div className="flex items-center gap-2">
                                 <BrandIcon variant="small" size={22} />
-                                <span className="text-xs font-bold tracking-widest uppercase text-emerald-400">
+                                <span className="text-xs font-bold tracking-widest uppercase text-emerald-300">
                                   Deniz AI Study Deck
                                 </span>
                               </div>
-                              <span className="text-[10px] font-bold tracking-wider px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-200 uppercase">
+                              <span className="inline-flex items-center justify-center text-[10px] font-bold tracking-wider px-3.5 py-1 rounded-full bg-emerald-950/70 border border-emerald-400/40 text-emerald-200 uppercase leading-none shadow-xs">
                                 Synthesis Deck
                               </span>
                             </div>
 
-                            <div className="my-auto space-y-3">
-                              <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white leading-tight">
-                                {compiledNotebook.title}
-                              </h1>
-                              {compiledNotebook.subtitle && (
-                                <p className="text-xs sm:text-sm text-slate-300 font-medium">
-                                  {compiledNotebook.subtitle}
-                                </p>
-                              )}
+                            <div className="my-auto space-y-4">
+                              <div className="space-y-1.5">
+                                <span className="text-[10px] font-extrabold uppercase tracking-widest text-emerald-300">
+                                  Active Knowledge Synthesis
+                                </span>
+                                <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white leading-tight">
+                                  {compiledNotebook.title}
+                                </h1>
+                                {compiledNotebook.subtitle && (
+                                  <p className="text-xs sm:text-sm text-emerald-100/90 font-medium leading-relaxed">
+                                    {compiledNotebook.subtitle}
+                                  </p>
+                                )}
+                              </div>
 
-                              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-4 border-t border-white/10 text-[10.5px]">
-                                <div>
-                                  <span className="text-emerald-400 block text-[9px] font-bold uppercase">Source Book</span>
+                              {/* Centered, beautifully balanced metadata box */}
+                              <div className="rounded-xl bg-emerald-950/60 border border-emerald-400/30 p-4 backdrop-blur-xs grid grid-cols-2 sm:grid-cols-4 gap-3 text-[11px] shadow-inner">
+                                <div className="flex flex-col justify-center min-w-0">
+                                  <span className="text-emerald-300 block text-[9px] font-extrabold uppercase tracking-wider mb-0.5">Source Book</span>
                                   <span className="font-semibold text-white truncate block">{compiledNotebook.document_title}</span>
                                 </div>
-                                <div>
-                                  <span className="text-emerald-400 block text-[9px] font-bold uppercase">Author</span>
+                                <div className="flex flex-col justify-center min-w-0">
+                                  <span className="text-emerald-300 block text-[9px] font-extrabold uppercase tracking-wider mb-0.5">Author</span>
                                   <span className="font-semibold text-white truncate block">{compiledNotebook.author || 'Textbook'}</span>
                                 </div>
-                                <div>
-                                  <span className="text-emerald-400 block text-[9px] font-bold uppercase">Scope</span>
+                                <div className="flex flex-col justify-center min-w-0">
+                                  <span className="text-emerald-300 block text-[9px] font-extrabold uppercase tracking-wider mb-0.5">Scope</span>
                                   <span className="font-semibold text-white block">{compiledNotebook.total_notes_compiled} notes</span>
                                 </div>
-                                <div>
-                                  <span className="text-emerald-400 block text-[9px] font-bold uppercase">Generated</span>
+                                <div className="flex flex-col justify-center min-w-0">
+                                  <span className="text-emerald-300 block text-[9px] font-extrabold uppercase tracking-wider mb-0.5">Generated</span>
                                   <span className="font-semibold text-white block">
                                     {new Date(compiledNotebook.generated_at).toLocaleDateString()}
                                   </span>
                                 </div>
                               </div>
+
+                              {/* Key Focus Themes pills with perfect text centering */}
+                              {compiledNotebook.key_themes && compiledNotebook.key_themes.length > 0 && (
+                                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                                  <span className="text-[9.5px] font-extrabold uppercase tracking-wider text-emerald-200 mr-1">
+                                    Key Focus Themes:
+                                  </span>
+                                  {compiledNotebook.key_themes.map((t, idx) => (
+                                    <span
+                                      key={idx}
+                                      className="inline-flex items-center justify-center text-[10.5px] font-semibold px-3 py-1 rounded-md bg-emerald-950/70 border border-emerald-400/40 text-emerald-100 leading-none shadow-xs"
+                                    >
+                                      {t}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
                             </div>
 
-                            <div className="flex items-center justify-between pt-3 border-t border-white/10 text-[10px] text-slate-400">
+                            <div className="flex items-center justify-between pt-3 border-t border-white/20 text-[10px] text-emerald-200">
                               <span>Deniz · Knowledge + Technology</span>
                               <span>Designed for High-Impact Retention</span>
                             </div>
@@ -1300,7 +1329,7 @@ export function NotebooksPage({ documentId }: { documentId?: string }) {
                               <h2 className="text-lg font-bold text-slate-900">Study & Revision Roadmap</h2>
                               <div className="grid grid-cols-2 gap-3">
                                 {compiledNotebook.chapters.map((ch, idx) => (
-                                  <div key={idx} className="p-3 rounded-lg border border-sky-100 bg-sky-50/50 space-y-1.5">
+                                  <div key={idx} className="p-3 rounded-lg border border-emerald-200/60 bg-emerald-50/30 space-y-1.5">
                                     <div className="text-xs font-bold text-slate-800">
                                       {idx + 1 < 10 ? `0${idx + 1}` : idx + 1}. {ch.title}
                                     </div>
@@ -1309,7 +1338,7 @@ export function NotebooksPage({ documentId }: { documentId?: string }) {
                                         <li key={sIdx} className="truncate">▸ {idx + 1}.{sIdx + 1} {s.title}</li>
                                       ))}
                                       {ch.sections.length > 4 && (
-                                        <li className="text-sky-600 text-[10px] font-medium">+ {ch.sections.length - 4} more topics</li>
+                                        <li className="text-emerald-700 text-[10px] font-medium">+ {ch.sections.length - 4} more topics</li>
                                       )}
                                     </ul>
                                   </div>
@@ -1323,7 +1352,7 @@ export function NotebooksPage({ documentId }: { documentId?: string }) {
                             </div>
                           </div>
                         ) : activeSection ? (
-                          /* Topic Slide Canvas */
+                          /* Topic Slide Canvas - Clean, Unified Academic Study Layout (Not disjointed cards) */
                           <div className="flex-1 min-h-0 flex flex-col justify-between">
                             {/* Slide Header Tracker */}
                             <div className="flex items-center justify-between pb-2 border-b border-slate-100">
@@ -1377,7 +1406,7 @@ export function NotebooksPage({ documentId }: { documentId?: string }) {
                               )}
                             </div>
 
-                            {/* Main Presentation Grid */}
+                            {/* Main Presentation Content - Cohesive Academic Sheet without nested clunky cards */}
                             {(() => {
                               let embeddedDiagram: string | null = null
                               const cleanContent = (activeSection.content || '').replace(
@@ -1396,36 +1425,34 @@ export function NotebooksPage({ documentId }: { documentId?: string }) {
                               const isSingle = !effectiveDiagram || activeSection.layout === 'single'
 
                               return (
-                                <div className={clsx('grid gap-3.5 flex-1 min-h-0 items-stretch', isSingle ? 'grid-cols-1' : 'grid-cols-2')}>
-                                  {/* Left Card: Core Principles */}
-                                  <div className="p-3.5 rounded-xl border border-sky-100 bg-sky-50/40 flex flex-col overflow-hidden">
-                                    <div className="text-[9.5px] font-bold uppercase tracking-wider text-sky-700 mb-2 flex items-center gap-1">
-                                      <span>📌</span>
-                                      <span>CORE ARCHITECTURAL PRINCIPLES</span>
-                                    </div>
+                                <div className={clsx('grid gap-4 flex-1 min-h-0 items-stretch py-1', isSingle ? 'grid-cols-1' : 'grid-cols-2')}>
+                                  {/* Left Column: Integrated Concept Prose */}
+                                  <div className="flex flex-col min-h-0 overflow-hidden pr-1">
                                     {activeSection.objectives && activeSection.objectives.length > 0 && (
-                                      <div className="mb-2 p-2 rounded-lg bg-emerald-50/80 border border-emerald-200 text-emerald-800 text-[10.5px]">
-                                        <div className="font-extrabold text-[8.5px] uppercase tracking-wider text-emerald-700 mb-1 flex items-center gap-1">
+                                      <div className="mb-2.5 rounded-lg border-l-3 border-emerald-500 bg-emerald-50/50 p-2 text-emerald-900 text-[10.5px]">
+                                        <div className="font-extrabold text-[8.5px] uppercase tracking-wider text-emerald-700 mb-0.5 flex items-center gap-1">
                                           <span>🎯</span>
                                           <span>LEARNING OBJECTIVES</span>
                                         </div>
-                                        <ul className="list-disc pl-4 space-y-0.5 text-[11px]">
+                                        <ul className="list-disc pl-3.5 space-y-0.5 text-[11px] text-emerald-800">
                                           {activeSection.objectives.map((obj, i) => (
                                             <li key={i}>{obj}</li>
                                           ))}
                                         </ul>
                                       </div>
                                     )}
-                                    <div className="text-[12px] leading-relaxed text-slate-700 overflow-y-auto space-y-1.5 flex-1">
+
+                                    <div className="text-[12.5px] leading-relaxed text-slate-700 overflow-y-auto space-y-2 flex-1">
                                       <FormattedMessage content={cleanContent || activeSection.content} />
                                     </div>
+
                                     {activeSection.self_assessment && activeSection.self_assessment.length > 0 && (
-                                      <div className="mt-2.5 p-2 rounded-lg bg-emerald-50/70 border border-emerald-200 text-[10.5px]">
-                                        <div className="font-extrabold text-[8.5px] uppercase tracking-wider text-emerald-700 mb-1 flex items-center gap-1">
+                                      <div className="mt-2.5 rounded-lg border-l-3 border-emerald-600 bg-emerald-50/40 p-2 text-[10.5px]">
+                                        <div className="font-extrabold text-[8.5px] uppercase tracking-wider text-emerald-700 mb-0.5 flex items-center gap-1">
                                           <span>❓</span>
                                           <span>ACTIVE RECALL & SELF-ASSESSMENT</span>
                                         </div>
-                                        <ul className="list-disc pl-4 space-y-1 text-emerald-950 text-[11px]">
+                                        <ul className="list-disc pl-3.5 space-y-0.5 text-emerald-950 text-[11px]">
                                           {activeSection.self_assessment.map((q, idx) => (
                                             <li key={idx}>{q}</li>
                                           ))}
@@ -1434,10 +1461,10 @@ export function NotebooksPage({ documentId }: { documentId?: string }) {
                                     )}
                                   </div>
 
-                                  {/* Right Card: Diagram / Math / Application (only if diagram exists) */}
+                                  {/* Right Column: Visual Architectural Workspace (when diagram exists) */}
                                   {effectiveDiagram && (
-                                    <div className="p-3.5 rounded-xl border border-sky-100 bg-sky-50/40 flex flex-col justify-between overflow-hidden min-h-0">
-                                      <div className="text-[9.5px] font-bold uppercase tracking-wider text-sky-700 mb-2 flex items-center justify-between shrink-0">
+                                    <div className="pl-4 border-l border-slate-200/80 flex flex-col justify-between overflow-hidden min-h-0">
+                                      <div className="text-[9.5px] font-bold uppercase tracking-wider text-emerald-700 mb-1 flex items-center justify-between shrink-0">
                                         <div className="flex items-center gap-1">
                                           <span>📐</span>
                                           <span>SYSTEM ARCHITECTURE & VECTOR FLOW</span>
@@ -1452,7 +1479,7 @@ export function NotebooksPage({ documentId }: { documentId?: string }) {
                                       </div>
 
                                       <div
-                                        className="relative flex-1 min-h-0 w-full overflow-hidden"
+                                        className="relative flex-1 min-h-0 w-full overflow-hidden flex items-center justify-center p-2 rounded-lg bg-slate-50/60 border border-slate-100"
                                         dangerouslySetInnerHTML={{
                                           __html: renderDiagramSvg(effectiveDiagram, { fit: true }),
                                         }}
@@ -1470,7 +1497,7 @@ export function NotebooksPage({ documentId }: { documentId?: string }) {
                                   setInlineTakeawayValue(activeSection.takeaway || '')
                                   setEditingTakeawayInline(true)
                                 }}
-                                className="mt-2 rounded-lg border-l-4 border-teal-500 bg-teal-50/70 p-2 text-[11px] text-slate-800 cursor-text hover:bg-teal-50 transition-colors"
+                                className="mt-2.5 rounded-lg border-l-4 border-emerald-600 bg-emerald-50/60 p-2.5 text-[11px] text-slate-800 cursor-text hover:bg-emerald-50 transition-colors"
                               >
                                 {editingTakeawayInline ? (
                                   <input
@@ -1492,7 +1519,7 @@ export function NotebooksPage({ documentId }: { documentId?: string }) {
                                   />
                                 ) : (
                                   <div className="flex items-center gap-1.5">
-                                    <span className="font-extrabold text-[9px] uppercase tracking-wider text-teal-700 shrink-0">
+                                    <span className="font-extrabold text-[9px] uppercase tracking-wider text-emerald-700 shrink-0">
                                       ⚡ KEY TAKEAWAY:
                                     </span>
                                     <span className="truncate">{activeSection.takeaway}</span>
@@ -1763,112 +1790,169 @@ export function NotebooksPage({ documentId }: { documentId?: string }) {
                   /* ── CLASSIC A4 PORTRAIT DOCUMENT VIEW ──────────────────── */
                   <div className="flex-1 overflow-y-auto p-6 space-y-6">
                     <div className="space-y-6 max-w-3xl mx-auto">
-                      {/* Notebook Title Banner */}
-                      <div className="rounded-xl border border-teal-200/80 bg-teal-50/50 dark:border-teal-800/60 dark:bg-teal-950/20 p-5 space-y-2">
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-teal-700 dark:text-teal-300">
-                          AI Study Companion
-                        </span>
-                        <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100">
-                          {compiledNotebook.title}
-                        </h2>
-                        {compiledNotebook.subtitle && (
-                          <p className="text-xs text-slate-600 dark:text-slate-300 italic">
-                            {compiledNotebook.subtitle}
-                          </p>
-                        )}
-                        <div className="flex flex-wrap items-center gap-3 pt-2 text-[11px] text-slate-500 dark:text-slate-400">
-                          <span>{compiledNotebook.total_notes_compiled} notes synthesized</span>
-                          <span>·</span>
-                          <span>{compiledNotebook.chapters.length} chapter{compiledNotebook.chapters.length === 1 ? '' : 's'}</span>
-                          <span>·</span>
-                          <span>
-                            {new Date(compiledNotebook.generated_at).toLocaleDateString(undefined, {
-                              month: 'long',
-                              day: 'numeric',
-                              year: 'numeric',
-                            })}
-                          </span>
-                        </div>
-                      </div>
-
-                      {/* Chapters & Sections */}
-                      <div className="space-y-6 pt-2">
-                        {compiledNotebook.chapters.map((ch, chIdx) => (
-                          <div
-                            key={chIdx}
-                            className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4"
-                          >
-                            <div className="border-b border-slate-100 dark:border-slate-800 pb-3">
-                              <div className="text-[10px] font-bold uppercase tracking-wider text-teal-700 dark:text-teal-400">
-                                Chapter {chIdx + 1}
-                              </div>
-                              <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                                {ch.title}
-                              </h3>
-                              {ch.summary && (
-                                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 italic">
-                                  {ch.summary}
-                                </p>
-                              )}
+                      {/* Continuous Academic Learning Document Sheet */}
+                      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 shadow-md p-7 sm:p-11 space-y-9 text-slate-800 dark:text-slate-200">
+                        {/* Masthead Header */}
+                        <div className="border-b border-slate-200 dark:border-slate-800 pb-6 space-y-3">
+                          <div className="flex items-center justify-between">
+                            <div className="flex items-center gap-2">
+                              <BrandIcon variant="small" size={20} />
+                              <span className="text-[10px] font-extrabold uppercase tracking-widest text-emerald-700 dark:text-emerald-400">
+                                Deniz AI Study Companion
+                              </span>
                             </div>
-
-                            <div className="space-y-5">
-                              {ch.sections.map((sec, sIdx) => (
-                                <div key={sIdx} className="space-y-2">
-                                  <div className="flex items-center justify-between gap-2">
-                                    <h4 className="text-xs font-semibold text-teal-800 dark:text-teal-300">
-                                      {chIdx + 1}.{sIdx + 1} {sec.title}
-                                    </h4>
-                                    {sec.source_pages && sec.source_pages.length > 0 && (
-                                      <span className="text-[10px] text-slate-400">
-                                        Source: p. {sec.source_pages.join(', ')}
-                                      </span>
-                                    )}
-                                  </div>
-
-                                  {(() => {
-                                    let embeddedDiagram: string | null = null
-                                    const cleanContent = (sec.content || '').replace(
-                                      /```(?:mermaid|flowchart|diagram)\s*\n([\s\S]*?)```/gi,
-                                      (_, code) => {
-                                        if (!embeddedDiagram) embeddedDiagram = code.trim()
-                                        return ''
-                                      },
-                                    ).trim()
-
-                                    const diagramCode =
-                                      sec.diagram?.trim() ||
-                                      embeddedDiagram ||
-                                      null
-
-                                    return (
-                                      <>
-                                        <div className="text-[12.5px] leading-relaxed text-slate-700 dark:text-slate-200">
-                                          <FormattedMessage content={cleanContent || sec.content} />
-                                        </div>
-                                        {diagramCode ? (
-                                          <div
-                                            className="my-3 p-3 rounded-lg border border-sky-100 bg-sky-50/30 overflow-hidden"
-                                            dangerouslySetInnerHTML={{ __html: renderDiagramSvg(diagramCode, { maxHeight: 240 }) }}
-                                          />
-                                        ) : null}
-                                      </>
-                                    )
-                                  })()}
-
-                                  {sec.takeaway && (
-                                    <div className="mt-2 rounded-lg border-l-3 border-teal-600 bg-teal-50/60 dark:bg-teal-950/30 p-2.5 text-xs text-teal-950 dark:text-teal-200">
-                                      <span className="font-bold text-[10px] uppercase tracking-wider text-teal-700 dark:text-teal-400 block mb-0.5">
-                                        Key Takeaway
-                                      </span>
-                                      {sec.takeaway}
-                                    </div>
-                                  )}
-                                </div>
-                              ))}
-                            </div>
+                            <span className="inline-flex items-center justify-center text-[10px] font-bold px-3 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 leading-none">
+                              Academic Edition
+                            </span>
                           </div>
-                        ))}
+
+                          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-slate-100 tracking-tight leading-tight">
+                            {compiledNotebook.title}
+                          </h1>
+
+                          {compiledNotebook.subtitle && (
+                            <p className="text-sm text-slate-600 dark:text-slate-400 italic leading-relaxed">
+                              {compiledNotebook.subtitle}
+                            </p>
+                          )}
+
+                          <div className="flex flex-wrap items-center gap-4 pt-2 text-[11px] text-slate-500 dark:text-slate-400">
+                            <span className="font-semibold text-slate-700 dark:text-slate-300">
+                              Book: {compiledNotebook.document_title}
+                            </span>
+                            {compiledNotebook.author && (
+                              <>
+                                <span>·</span>
+                                <span>Author: {compiledNotebook.author}</span>
+                              </>
+                            )}
+                            <span>·</span>
+                            <span>{compiledNotebook.total_notes_compiled} notes synthesized across {compiledNotebook.chapters.length} chapter{compiledNotebook.chapters.length === 1 ? '' : 's'}</span>
+                            <span>·</span>
+                            <span>
+                              {new Date(compiledNotebook.generated_at).toLocaleDateString(undefined, {
+                                month: 'long',
+                                day: 'numeric',
+                                year: 'numeric',
+                              })}
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* Chapters & Content Flow (Continuous Academic Document) */}
+                        <div className="space-y-10">
+                          {compiledNotebook.chapters.map((ch, chIdx) => (
+                            <section key={chIdx} className="space-y-6 pt-2">
+                              {/* Chapter Opener */}
+                              <div className="border-b-2 border-emerald-600/30 dark:border-emerald-500/30 pb-3">
+                                <div className="text-[10.5px] font-extrabold uppercase tracking-widest text-emerald-700 dark:text-emerald-400 mb-1">
+                                  Chapter {chIdx + 1 < 10 ? `0${chIdx + 1}` : chIdx + 1}
+                                </div>
+                                <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100 tracking-tight">
+                                  {ch.title}
+                                </h2>
+                                {ch.summary && (
+                                  <p className="text-xs text-slate-600 dark:text-slate-400 mt-1.5 italic leading-relaxed">
+                                    "{ch.summary}"
+                                  </p>
+                                )}
+                              </div>
+
+                              {/* Chapter Sections */}
+                              <div className="space-y-8 pl-0 sm:pl-2">
+                                {ch.sections.map((sec, sIdx) => (
+                                  <article key={sIdx} className="space-y-3">
+                                    <div className="flex items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-1.5">
+                                      <h3 className="text-[14px] font-bold text-slate-900 dark:text-slate-100">
+                                        {chIdx + 1}.{sIdx + 1} {sec.title}
+                                      </h3>
+                                      {sec.source_pages && sec.source_pages.length > 0 && (
+                                        <span className="text-[10.5px] font-medium text-slate-400">
+                                          Source: p. {sec.source_pages.join(', ')}
+                                        </span>
+                                      )}
+                                    </div>
+
+                                    {(() => {
+                                      let embeddedDiagram: string | null = null
+                                      const cleanContent = (sec.content || '').replace(
+                                        /```(?:mermaid|flowchart|diagram)\s*\n([\s\S]*?)```/gi,
+                                        (_, code) => {
+                                          if (!embeddedDiagram) embeddedDiagram = code.trim()
+                                          return ''
+                                        },
+                                      ).trim()
+
+                                      const diagramCode =
+                                        sec.diagram?.trim() ||
+                                        embeddedDiagram ||
+                                        null
+
+                                      return (
+                                        <>
+                                          {sec.objectives && sec.objectives.length > 0 && (
+                                            <div className="my-2.5 rounded-lg border-l-3 border-emerald-500 bg-emerald-50/40 dark:bg-emerald-950/20 px-3.5 py-2 text-emerald-950 dark:text-emerald-200 text-xs">
+                                              <div className="font-extrabold text-[9px] uppercase tracking-wider text-emerald-700 dark:text-emerald-400 mb-1 flex items-center gap-1">
+                                                <span>🎯</span>
+                                                <span>LEARNING OBJECTIVES</span>
+                                              </div>
+                                              <ul className="list-disc pl-4 space-y-0.5 text-[11.5px] text-emerald-900 dark:text-emerald-300">
+                                                {sec.objectives.map((obj, i) => (
+                                                  <li key={i}>{obj}</li>
+                                                ))}
+                                              </ul>
+                                            </div>
+                                          )}
+
+                                          <div className="text-[13px] leading-relaxed text-slate-700 dark:text-slate-200 space-y-2">
+                                            <FormattedMessage content={cleanContent || sec.content} />
+                                          </div>
+
+                                          {diagramCode ? (
+                                            <figure className="my-4 p-3 rounded-xl bg-slate-50/70 dark:bg-slate-850 border border-slate-200/70 dark:border-slate-800 overflow-hidden">
+                                              <div
+                                                className="overflow-x-auto flex justify-center py-2"
+                                                dangerouslySetInnerHTML={{ __html: renderDiagramSvg(diagramCode, { maxHeight: 260 }) }}
+                                              />
+                                              <figcaption className="text-center text-[10.5px] font-semibold text-slate-500 dark:text-slate-400 pt-2 border-t border-slate-200/50 dark:border-slate-700/50">
+                                                Figure {chIdx + 1}.{sIdx + 1} · Architectural & Flow Schematic
+                                              </figcaption>
+                                            </figure>
+                                          ) : null}
+
+                                          {sec.self_assessment && sec.self_assessment.length > 0 && (
+                                            <div className="my-3 rounded-lg border border-slate-200 dark:border-slate-800 border-l-4 border-l-slate-400 dark:border-l-slate-600 bg-slate-50/70 dark:bg-slate-850/40 px-3.5 py-2.5 text-xs">
+                                              <div className="font-extrabold text-[9px] uppercase tracking-wider text-slate-600 dark:text-slate-400 mb-1.5 flex items-center gap-1">
+                                                <span>❓</span>
+                                                <span>ACTIVE RECALL &amp; SELF-ASSESSMENT</span>
+                                              </div>
+                                              <ol className="list-decimal pl-4 space-y-1 text-[11.5px] text-slate-800 dark:text-slate-200">
+                                                {sec.self_assessment.map((q, idx) => (
+                                                  <li key={idx}>{q}</li>
+                                                ))}
+                                              </ol>
+                                            </div>
+                                          )}
+                                        </>
+                                      )
+                                    })()}
+
+                                    {sec.takeaway && (
+                                      <div className="mt-2.5 rounded-lg border-l-4 border-slate-900 dark:border-slate-100 bg-slate-50 dark:bg-slate-800/60 px-3.5 py-2.5 text-xs text-slate-900 dark:text-slate-100">
+                                        <span className="font-extrabold text-[10px] uppercase tracking-wider text-slate-900 dark:text-slate-100 block mb-0.5">
+                                          ⚡ High-Yield Takeaway
+                                        </span>
+                                        <div className="font-semibold text-slate-900 dark:text-slate-100">
+                                          {sec.takeaway}
+                                        </div>
+                                      </div>
+                                    )}
+                                  </article>
+                                ))}
+                              </div>
+                            </section>
+                          ))}
+                        </div>
                       </div>
                     </div>
                   </div>
