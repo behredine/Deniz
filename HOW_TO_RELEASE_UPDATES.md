@@ -68,4 +68,34 @@ Ensure the version is bumped to `1.0.5` in:
 ---
 
 ## 🌐 Launch Website Update
-Because the launch website at `https://deniz-launch-website.vercel.app` dynamically points to the latest release assets at `https://github.com/behredine/deniz-release/releases/latest/download/...`, publishing the GitHub release automatically updates website downloads without any code redeploy!
+The launch website at `https://deniz-launch-website.vercel.app` serves the latest release manifest at `/releases/latest.json` and links directly to GitHub Releases.
+
+---
+
+## 🔔 How Users Are Notified of New Updates (Even When App is Closed)
+
+Deniz provides a multi-layer notification system to ensure users never miss an update, even if they have not opened the desktop app in days or weeks:
+
+### 1. 🪟 Windows Background Scheduled Task (`DenizUpdateNotifier`)
+- **Location**: `scripts/DenizUpdateNotifier.ps1` (installed to `%LOCALAPPDATA%\Deniz\notifier\`)
+- **How it works**: Runs silently via Windows Task Scheduler every 4 hours (`schtasks.exe /query /tn DenizUpdateNotifier`) with `-WindowStyle Hidden` (zero window popup, zero RAM overhead when idle).
+- **Behavior**:
+  - Fetches `https://deniz-launch-website.vercel.app/releases/latest.json`.
+  - Checks installed version against the latest release version.
+  - If a new version is released (e.g. `1.0.6` > `1.0.5`), it triggers a native **Windows Action Center Toast Notification** with:
+    - Title: `"🚀 Deniz Update v1.0.6 Available!"`
+    - Description with latest release notes.
+    - Clickable **"Update Now"** button (opens download hub or desktop updater).
+  - Records `last_notified_version.txt` so users are not spammed repeatedly.
+- **Installer**: `scripts/register_notifier.bat` registers the task automatically.
+
+### 2. 🌐 Browser Web Push Notifications
+- Visitors to `https://deniz-launch-website.vercel.app` can click **"Release Alerts"** or **"Notify Me of Updates"** in the Navbar / Hero / Download section.
+- Uses the standard Web Notification API (`Notification.requestPermission()`) to send instant browser notifications on desktop and mobile.
+
+### 3. ⭐ GitHub Release Watcher
+- Users can subscribe directly to releases on `https://github.com/behredine/deniz-release/releases` by clicking **Watch -> Custom -> Releases**.
+- GitHub sends an instant email and mobile notification the exact second a release is tagged.
+
+### 4. 🔄 In-App Auto-Updater (`src/lib/updater.ts`)
+- Whenever the user opens Deniz or navigates to Settings, the in-app updater polls the endpoints within 5 seconds and provides a 1-click in-app update experience.

@@ -14,6 +14,12 @@ _notetestout/
 _selectiontestout/
 test.ico
 
+# Build & Release Binaries (hosted on GitHub Releases, not git repo)
+release_v*/*.zip
+release_v*/*.exe
+release_v*/*.msi
+release_v*/*.sig
+
 # OS / Editor
 .DS_Store
 Thumbs.db
