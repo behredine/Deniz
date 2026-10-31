@@ -308,3 +308,26 @@ pub const MIGRATION_002: &str = r#"
 ALTER TABLE ai_providers ADD COLUMN model TEXT;
 PRAGMA user_version = 2;
 "#;
+
+pub const MIGRATION_003: &str = r#"
+CREATE TABLE IF NOT EXISTS engineer_projects (
+  id                     TEXT PRIMARY KEY,
+  document_id            TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+  title                  TEXT NOT NULL,
+  tagline                TEXT,
+  tech_stack             TEXT NOT NULL,
+  difficulty             TEXT NOT NULL,
+  user_level             TEXT,
+  weak_concepts_targeted TEXT,
+  questions_addressed    TEXT,
+  overview               TEXT NOT NULL,
+  why_this_project       TEXT,
+  architecture_diagram   TEXT,
+  milestones_json        TEXT NOT NULL,
+  status                 TEXT NOT NULL DEFAULT 'in_progress',
+  created_at             TEXT NOT NULL,
+  updated_at             TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_engineer_projects_doc ON engineer_projects (document_id, created_at DESC);
+PRAGMA user_version = 3;
+"#;

@@ -10,6 +10,7 @@ export type Route =
   | { name: 'quizzes'; documentId?: string }
   | { name: 'progress' }
   | { name: 'notebooks'; documentId?: string }
+  | { name: 'projects'; documentId?: string }
   | { name: 'audio' }
   | { name: 'settings' }
   | { name: 'onboarding' }
@@ -23,6 +24,7 @@ const ROUTE_LABELS: Record<Route['name'], string> = {
   quizzes: 'Quizzes',
   progress: 'Progress',
   notebooks: 'Notebooks',
+  projects: 'Projects',
   audio: 'Audio',
   settings: 'Settings',
   onboarding: 'Welcome',
@@ -72,6 +74,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   audio_repeat: 'all',
   keymap: {},
   telemetry_enabled: true,
+  engineer_mode: false,
+  engineer_default_stack: 'typescript',
+  engineer_level: 'intermediate',
 }
 
 interface AppState {

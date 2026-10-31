@@ -14,7 +14,7 @@ import { Button } from '../components/ui/button'
 import { Card, CardBody, CardHeader, CardTitle } from '../components/ui/card'
 import { Badge, ScoreBar } from '../components/ui/badge'
 import { PageHeader } from '../components/layout/AppShell'
-import { CheckCircle2, XCircle, Loader2, Sparkles, Target } from 'lucide-react'
+import { CheckCircle2, XCircle, Loader2, Sparkles, Target, Terminal, Code2 } from 'lucide-react'
 import { toast } from '../stores/useToast'
 import { clsx } from 'clsx'
 import { trackQuizCompleted } from '../lib/telemetry'
@@ -631,6 +631,26 @@ function QuizResults({
               </div>
             )
           })}
+        </div>
+
+        {/* Callout to turn quiz into code with Engineer Mode */}
+        <div className="rounded-xl border border-emerald-500/20 bg-emerald-50/50 p-3.5 dark:border-emerald-500/20 dark:bg-emerald-950/20 flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <h4 className="text-xs font-bold text-emerald-900 dark:text-emerald-300 flex items-center gap-1.5">
+              <Terminal size={14} className="text-emerald-600" />
+              <span>Ready to Cement These Concepts in Code?</span>
+            </h4>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Engineer Mode analyzes your missed questions to scaffold a real hands-on project that cures your weak spots.
+            </p>
+          </div>
+          <Button
+            size="sm"
+            onClick={() => useApp.getState().setRoute({ name: 'projects', documentId: quiz.document_id })}
+            className="text-xs bg-emerald-600 hover:bg-emerald-700 text-white gap-1"
+          >
+            <Code2 size={13} /> Build Capstone Project
+          </Button>
         </div>
 
         <div className="flex justify-end gap-2">

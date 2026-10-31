@@ -28,6 +28,7 @@ export interface QuizSchemaItem {
 export interface QuizSchema {
   title: string
   difficulty: string
+  funny_remark?: string
   questions: QuizSchemaItem[]
 }
 
@@ -91,6 +92,17 @@ export function validateQuiz(input: unknown): ValidatedJson & { data?: QuizSchem
   if (questions.length === 0 && errors.length === 0) {
     errors.push('No questions generated')
   }
+  const funnyRemarkRaw =
+    typeof q.funny_remark === 'string'
+      ? q.funny_remark
+      : typeof q.funny_teaser === 'string'
+        ? q.funny_teaser
+        : typeof q.teaser === 'string'
+          ? q.teaser
+          : typeof q.remark === 'string'
+            ? q.remark
+            : undefined
+
   return {
     valid: errors.length === 0 && questions.length > 0,
     errors,
@@ -99,6 +111,7 @@ export function validateQuiz(input: unknown): ValidatedJson & { data?: QuizSchem
         ? {
             title: typeof q.title === 'string' ? q.title : 'Quiz',
             difficulty: typeof q.difficulty === 'string' ? q.difficulty : 'auto',
+            funny_remark: funnyRemarkRaw?.trim() || undefined,
             questions,
           }
         : undefined,
@@ -120,8 +133,35 @@ export interface ConceptExtract {
 
 export const COMPREHENSION_SCHEMA: Schema = {
   name: 'comprehension',
-  description: 'Short comprehension check for the page the student is reading.',
-  jsonSchema: () => QUIZ_SCHEMA.jsonSchema(),
+  description: 'Short active recall check testing concepts from preceding pages with a humorous remark.',
+  jsonSchema: () => ({
+    type: 'object',
+    properties: {
+      title: { type: 'string' },
+      difficulty: { type: 'string', enum: ['easy', 'medium', 'hard'] },
+      funny_remark: {
+        type: 'string',
+        description:
+          'A witty, lighthearted, humorous 1-2 sentence remark teasing the reader for zoning out or staring intensely at the current page, and playfully inviting them to score some confidence-boosting easy points on concepts from the earlier pages.',
+      },
+      questions: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            question: { type: 'string' },
+            options: { type: 'array', items: { type: 'string' }, minItems: 3, maxItems: 5 },
+            correct_idx: { type: 'integer', minimum: 0 },
+            explanation: { type: 'string' },
+            concept: { type: 'string' },
+          },
+          required: ['question', 'options', 'correct_idx'],
+        },
+        minItems: 1,
+      },
+    },
+    required: ['title', 'questions'],
+  }),
 }
 
 export const CONCEPT_EXTRACT_SCHEMA: Schema = {
@@ -260,6 +300,79 @@ function unwrapJsonValue(value: unknown, depth = 0): unknown {
   }
 }
 
+export function tryRepairTruncatedJson(raw: string): unknown {
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+
+  // Strip opening markdown code fence if present
+  let s = trimmed.replace(/^```(?:json)?\s*/i, '').trim()
+  if (s.endsWith('```')) {
+    s = s.slice(0, -3).trim()
+  }
+
+  const start = s.indexOf('{')
+  if (start < 0) return null
+  s = s.slice(start)
+
+  // Try standard parse first
+  try {
+    return unwrapJsonValue(JSON.parse(s))
+  } catch {
+    /* continue to repair */
+  }
+
+  // Attempt to close unclosed strings and braces/brackets
+  let inString = false
+  let escaped = false
+  const stack: ('{' | '[')[] = []
+
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i]
+    if (inString) {
+      if (escaped) {
+        escaped = false
+      } else if (ch === '\\') {
+        escaped = true
+      } else if (ch === '"') {
+        inString = false
+      }
+    } else {
+      if (ch === '"') {
+        inString = true
+      } else if (ch === '{') {
+        stack.push('{')
+      } else if (ch === '[') {
+        stack.push('[')
+      } else if (ch === '}') {
+        if (stack.length && stack[stack.length - 1] === '{') stack.pop()
+      } else if (ch === ']') {
+        if (stack.length && stack[stack.length - 1] === '[') stack.pop()
+      }
+    }
+  }
+
+  let repaired = s
+  if (inString) {
+    repaired += '"'
+  }
+  while (stack.length > 0) {
+    const top = stack.pop()
+    repaired += top === '{' ? '}' : ']'
+  }
+
+  try {
+    return unwrapJsonValue(JSON.parse(repaired))
+  } catch {
+    // If still failing, try trimming trailing incomplete key/value like `,"key": ` or `,"key"`
+    const cleaned = repaired.replace(/,\s*"[^"]*"\s*:\s*$/, '').replace(/,\s*"[^"]*"\s*$/, '')
+    try {
+      return unwrapJsonValue(JSON.parse(cleaned))
+    } catch {
+      return null
+    }
+  }
+}
+
 export function extractJsonBlock(text: string): unknown {
   const candidates = [
     /```json\s*([\s\S]*?)```/, // fenced json
@@ -295,6 +408,10 @@ export function extractJsonBlock(text: string): unknown {
       /* noop */
     }
   }
+  // Robust truncated / malformed JSON repair
+  const repaired = tryRepairTruncatedJson(text)
+  if (repaired !== null) return repaired
+
   return null
 }
 
@@ -381,7 +498,10 @@ function noteFromStringArray(items: string[]): NoteGenOutput | null {
 }
 
 export function validateNoteGen(input: unknown, rawTextFallback?: string): { valid: boolean; data: NoteGenOutput } {
-  const unwrapped = unwrapJsonValue(input)
+  let unwrapped = unwrapJsonValue(input)
+  if (!unwrapped && rawTextFallback) {
+    unwrapped = tryRepairTruncatedJson(rawTextFallback)
+  }
 
   if (isObject(unwrapped) && typeof unwrapped.title === 'string' && typeof unwrapped.content === 'string') {
     const title = unwrapped.title.trim()
@@ -424,16 +544,37 @@ export function validateNoteGen(input: unknown, rawTextFallback?: string): { val
       return { valid: true, data: { title, content, tags, key_takeaway } }
     }
     if (title && content) {
-      const salvaged = noteFromStringArray([title, content])
-      if (salvaged) return { valid: true, data: salvaged }
+      return { valid: true, data: { title, content } }
     }
   }
 
-  // Fallback for markdown-formatted response:
+  // Direct regex extraction for raw JSON strings (especially long or truncated content):
+  const rawFallback = rawTextFallback || (typeof unwrapped === 'string' ? unwrapped : '')
+  if (rawFallback.trim()) {
+    const titleMatch = rawFallback.match(/"title"\s*:\s*"((?:[^"\\]|\\.)*)"/)
+    const contentMatch = rawFallback.match(/"content"\s*:\s*"((?:[^"\\]|\\.)*)(?:"|$)/)
+    if (titleMatch && contentMatch) {
+      const title = stripJsonEscapes(titleMatch[1]).trim()
+      const content = stripJsonEscapes(contentMatch[1]).trim()
+      if (title && content) {
+        const tagsMatch = rawFallback.match(/"tags"\s*:\s*\[([^\]]*)\]/)
+        let tags: string[] | undefined
+        if (tagsMatch) {
+          tags = tagsMatch[1]
+            .split(',')
+            .map((t) => t.replace(/["'\s]/g, ''))
+            .filter(Boolean)
+        }
+        const takeawayMatch = rawFallback.match(/"(?:key_)?takeaway"\s*:\s*"((?:[^"\\]|\\.)*)"/)
+        const key_takeaway = takeawayMatch ? stripJsonEscapes(takeawayMatch[1]).trim() : undefined
+        return { valid: true, data: { title, content, tags, key_takeaway } }
+      }
+    }
+  }
+
+  // Fallback for markdown-formatted response or prose:
   const text = stripJsonEscapes(typeof unwrapped === 'string' ? unwrapped : (rawTextFallback || ''))
   if (text.trim()) {
-    // Never surface a bare word list or a raw JSON blob as the note body.
-    const looksLikeJson = /^[[{]/.test(text.trim())
     const fromArray = (() => {
       try {
         const parsedMaybe = JSON.parse(text.trim())
@@ -447,8 +588,9 @@ export function validateNoteGen(input: unknown, rawTextFallback?: string): { val
     })()
     if (fromArray) return { valid: true, data: fromArray }
 
-    if (isDegenerateNoteText(text) || looksLikeJson) {
-      // Try comma/semicolon separated first, then a bare run of short words.
+    // ONLY treat as keyword list if it is short (< 120 chars) and lacks prose punctuation!
+    // NEVER discard actual long text or markdown!
+    if (isDegenerateNoteText(text) && text.length < 120) {
       const parts = text
         .replace(/^[["']|[\]"']+$/g, '')
         .split(/[,;\n]/)
@@ -640,5 +782,151 @@ export function validateSlideEdit(input: unknown): ValidatedJson & { data?: Slid
     valid: true,
     errors: [],
     data: { title, content, takeaway, diagram, layout, objectives, self_assessment, summary },
+  }
+}
+
+// ── Engineer Capstone Project Schema & Validation ─────────────
+export const ENGINEER_PROJECT_SCHEMA: Schema = {
+  name: 'engineer_project',
+  description: 'Hands-on practical engineering capstone project tailored to the reader and their book learning gaps.',
+  jsonSchema: () => ({
+    type: 'object',
+    properties: {
+      title: { type: 'string' },
+      tagline: { type: 'string' },
+      tech_stack: { type: 'array', items: { type: 'string' } },
+      difficulty: { type: 'string', enum: ['beginner', 'intermediate', 'advanced'] },
+      user_level: { type: 'string' },
+      weak_concepts_targeted: { type: 'array', items: { type: 'string' } },
+      questions_addressed: { type: 'array', items: { type: 'string' } },
+      overview: { type: 'string' },
+      why_this_project: { type: 'string' },
+      architecture_diagram: { type: 'string' },
+      milestones: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            id: { type: 'string' },
+            title: { type: 'string' },
+            concept_connection: { type: 'string' },
+            overview: { type: 'string' },
+            step_by_step: { type: 'array', items: { type: 'string' } },
+            starter_code: { type: 'string' },
+            starter_code_filename: { type: 'string' },
+            starter_code_lang: { type: 'string' },
+            verification_steps: { type: 'array', items: { type: 'string' } },
+            test_command: { type: 'string' },
+          },
+          required: ['title', 'concept_connection', 'overview', 'step_by_step'],
+        },
+        minItems: 3,
+      },
+    },
+    required: ['title', 'tagline', 'tech_stack', 'overview', 'why_this_project', 'milestones'],
+  }),
+}
+
+export function validateEngineerProject(input: unknown): ValidatedJson & {
+  data?: {
+    title: string
+    tagline: string
+    tech_stack: string[]
+    difficulty: 'beginner' | 'intermediate' | 'advanced'
+    user_level: string
+    weak_concepts_targeted: string[]
+    questions_addressed: string[]
+    overview: string
+    why_this_project: string
+    architecture_diagram?: string
+    milestones: {
+      id: string
+      title: string
+      concept_connection: string
+      overview: string
+      step_by_step: string[]
+      starter_code?: string
+      starter_code_filename?: string
+      starter_code_lang?: string
+      verification_steps: string[]
+      test_command?: string
+      completed: boolean
+    }[]
+  }
+} {
+  if (!isObject(input)) return { valid: false, errors: ['Expected object from AI project generator'] }
+
+  const title = typeof input.title === 'string' && input.title.trim() ? input.title.trim() : 'Hands-on Engineering Capstone'
+  const tagline = typeof input.tagline === 'string' && input.tagline.trim() ? input.tagline.trim() : 'Put book principles into production-grade code.'
+  const tech_stack = Array.isArray(input.tech_stack)
+    ? input.tech_stack.filter((s): s is string => typeof s === 'string' && !!s.trim())
+    : ['TypeScript']
+  const diffRaw = typeof input.difficulty === 'string' ? input.difficulty.toLowerCase().trim() : 'intermediate'
+  const difficulty: 'beginner' | 'intermediate' | 'advanced' =
+    diffRaw === 'beginner' || diffRaw === 'advanced' ? diffRaw : 'intermediate'
+  const user_level = typeof input.user_level === 'string' && input.user_level.trim() ? input.user_level.trim() : 'Intermediate'
+  const weak_concepts_targeted = Array.isArray(input.weak_concepts_targeted)
+    ? input.weak_concepts_targeted.filter((c): c is string => typeof c === 'string' && !!c.trim())
+    : []
+  const questions_addressed = Array.isArray(input.questions_addressed)
+    ? input.questions_addressed.filter((q): q is string => typeof q === 'string' && !!q.trim())
+    : []
+  const overview = typeof input.overview === 'string' && input.overview.trim() ? input.overview.trim() : ''
+  const why_this_project = typeof input.why_this_project === 'string' && input.why_this_project.trim() ? input.why_this_project.trim() : ''
+  const architecture_diagram = typeof input.architecture_diagram === 'string' && input.architecture_diagram.trim() ? input.architecture_diagram.trim() : undefined
+
+  const rawMilestones = Array.isArray(input.milestones) ? input.milestones : []
+  const milestones = rawMilestones.map((m, idx) => {
+    const obj = isObject(m) ? m : {}
+    const mId = typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim() : `m_${idx + 1}`
+    const mTitle = typeof obj.title === 'string' && obj.title.trim() ? obj.title.trim() : `Milestone ${idx + 1}`
+    const concept_connection = typeof obj.concept_connection === 'string' && obj.concept_connection.trim() ? obj.concept_connection.trim() : 'Core book architecture'
+    const mOverview = typeof obj.overview === 'string' && obj.overview.trim() ? obj.overview.trim() : ''
+    const step_by_step = Array.isArray(obj.step_by_step)
+      ? obj.step_by_step.filter((s): s is string => typeof s === 'string' && !!s.trim())
+      : []
+    const starter_code = typeof obj.starter_code === 'string' && obj.starter_code.trim() ? obj.starter_code.trim() : undefined
+    const starter_code_filename = typeof obj.starter_code_filename === 'string' && obj.starter_code_filename.trim() ? obj.starter_code_filename.trim() : undefined
+    const starter_code_lang = typeof obj.starter_code_lang === 'string' && obj.starter_code_lang.trim() ? obj.starter_code_lang.trim() : undefined
+    const verification_steps = Array.isArray(obj.verification_steps)
+      ? obj.verification_steps.filter((v): v is string => typeof v === 'string' && !!v.trim())
+      : []
+    const test_command = typeof obj.test_command === 'string' && obj.test_command.trim() ? obj.test_command.trim() : undefined
+
+    return {
+      id: mId,
+      title: mTitle,
+      concept_connection,
+      overview: mOverview,
+      step_by_step,
+      starter_code,
+      starter_code_filename,
+      starter_code_lang,
+      verification_steps,
+      test_command,
+      completed: false,
+    }
+  })
+
+  if (!overview || milestones.length === 0) {
+    return { valid: false, errors: ['Project overview and milestones cannot be empty'] }
+  }
+
+  return {
+    valid: true,
+    errors: [],
+    data: {
+      title,
+      tagline,
+      tech_stack,
+      difficulty,
+      user_level,
+      weak_concepts_targeted,
+      questions_addressed,
+      overview,
+      why_this_project,
+      architecture_diagram,
+      milestones,
+    },
   }
 }

@@ -4,7 +4,7 @@
 import { useEffect, useState } from 'react'
 import type { Quiz, QuizQuestion } from '../../types'
 import { clsx } from 'clsx'
-import { AlertCircle, CheckCircle2, XCircle, X } from 'lucide-react'
+import { AlertCircle, CheckCircle2, XCircle, X, Sparkles } from 'lucide-react'
 import { Button } from '../ui/button'
 import { recordQuizAnswer } from '../../lib/learning'
 
@@ -60,7 +60,7 @@ export function ComprehensionCheck({
           ) : (
             <AlertCircle size={18} className="text-amber-500" />
           )}
-          <h3 className="text-sm font-semibold">Page comprehension — {Math.round(pct * 100)}%</h3>
+          <h3 className="text-sm font-semibold">Recall score — {Math.round(pct * 100)}%</h3>
         </div>
 
         <div className="space-y-3">
@@ -88,10 +88,10 @@ export function ComprehensionCheck({
 
         {weak.length > 0 && (
           <div className="mt-3 rounded-lg bg-amber-500/10 p-3 text-[12px] text-amber-600 dark:text-amber-400">
-            <div className="font-medium">Concepts to review on this page:</div>
+            <div className="font-medium">Concepts to revisit from earlier pages:</div>
             <ul className="mt-1 list-inside list-disc space-y-0.5">
               {weak.map((w) => (
-                <li key={w.id}>{w.concept_id ? 'Concept from this page' : 'Key idea'}</li>
+                <li key={w.id}>{w.concept_id ? 'Concept from earlier pages' : 'Key idea'}</li>
               ))}
             </ul>
           </div>
@@ -116,11 +116,33 @@ export function ComprehensionCheck({
 
   return (
     <Modal onClose={onPostpone}>
-      <div className="mb-1 text-[11px] font-medium uppercase tracking-wider text-slate-400">
-        Quick check · {qIdx + 1} of {questions.length}
+      <div className="mb-2 flex items-center justify-between">
+        <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+          <Sparkles size={13} className="shrink-0" />
+          <span>Recall Warm-Up · {qIdx + 1} of {questions.length}</span>
+        </div>
+        <span className="text-[11px] font-medium text-slate-400">Confidence Booster</span>
       </div>
-      <h3 className="mb-1 text-[13px] text-slate-400 dark:text-slate-300">You've been on this page a while.</h3>
-      <h2 className="mb-4 text-[15px] font-semibold leading-snug">Let's make sure the key ideas are sticking.</h2>
+
+      {questionData.funny_remark ? (
+        <div className="mb-4 rounded-xl border border-amber-200/80 bg-amber-50/80 p-3.5 text-slate-800 shadow-xs dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
+          <p className="text-[13.5px] font-medium leading-relaxed italic">
+            "{questionData.funny_remark}"
+          </p>
+          <span className="mt-1.5 block text-[11px] font-normal text-amber-700/80 dark:text-amber-400/80">
+            A quick win on the previous pages you already read to boost your momentum!
+          </span>
+        </div>
+      ) : (
+        <div className="mb-4">
+          <h3 className="mb-1 text-[13px] text-slate-500 dark:text-slate-400">
+            Pondering page {pageNumber} so hard smoke is rising?
+          </h3>
+          <h2 className="text-[15px] font-semibold leading-snug">
+            Let's grab a quick confidence booster from the pages you already conquered!
+          </h2>
+        </div>
+      )}
 
       <p className="mb-3 text-[14px] font-medium">{q.question}</p>
       <div className="space-y-2">

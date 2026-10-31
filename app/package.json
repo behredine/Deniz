@@ -1,7 +1,7 @@
 {
   "name": "deniz",
   "private": true,
-  "version": "1.0.4",
+  "version": "1.0.5",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -11,6 +11,7 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "desktop": "tauri dev",
+    "desktop:run": "node start-desktop.cjs",
     "desktop:build": "tauri build",
     "test:note": "vite build --config vite.notetest.config.mjs && node _notetestout/notetest.mjs",
     "test:selection": "node run-selection-tests.mjs && node run-selection-cdp.mjs"

@@ -20,7 +20,7 @@ import { AskDenizFloatingButton } from '../components/reader/AskDenizFloatingBut
 import { getDocumentFile } from '../lib/readerFile'
 import {
   BookOpen, ChevronLeft, ChevronRight, FileText, ListChecks,
-  Maximize2, Minimize2, PanelRight, Moon, Sun, Zap,
+  Maximize2, Minimize2, PanelRight, Moon, Sun, Zap, Terminal,
 } from 'lucide-react'
 import { clsx } from 'clsx'
 import { formatDuration, setWindowFullscreen } from '../lib/platform'
@@ -262,19 +262,48 @@ export function StudyPage({ documentId }: { documentId: string }) {
     if (!document || !ai.activeProvider || comprehension) return
     try {
       const { queryAll } = await import('../lib/db')
-      const pageRows = await queryAll<{ text: string }>(
+      // Retrieve current page text to give the AI context on what the user is currently stuck/lingering on
+      const currentRows = await queryAll<{ text: string }>(
         'SELECT text FROM document_pages WHERE document_id = ?1 AND page_number = ?2',
         [document.id, currentPage],
       )
-      const pageText = pageRows[0]?.text?.trim()
-      const chunks = pageText ? [pageText.slice(0, 6000)] : []
-      if (chunks.length === 0 && selText) {
-        chunks.push(selText.slice(0, 5000))
+      const currentText = currentRows[0]?.text?.trim() || pages[currentPage - 1]?.text?.trim() || selText || ''
+
+      // Retrieve previous pages so the active recall quiz questions are based on what the reader already covered
+      const prevStart = Math.max(1, currentPage - 3)
+      const prevEnd = currentPage - 1
+      let prevPages: { page_number: number; text: string }[] = []
+
+      if (currentPage > 1) {
+        prevPages = await queryAll<{ page_number: number; text: string }>(
+          'SELECT page_number, text FROM document_pages WHERE document_id = ?1 AND page_number BETWEEN ?2 AND ?3 ORDER BY page_number ASC',
+          [document.id, prevStart, prevEnd],
+        )
+        // If DB doesn't have them yet, fallback to in-memory pages store
+        if (prevPages.length === 0 && pages.length >= prevEnd) {
+          for (let p = prevStart; p <= prevEnd; p++) {
+            const txt = pages[p - 1]?.text?.trim()
+            if (txt) prevPages.push({ page_number: p, text: txt })
+          }
+        }
       }
-      if (chunks.length === 0) {
-        const fallback = pages[currentPage - 1]?.text?.trim()
-        if (fallback) chunks.push(fallback.slice(0, 6000))
+
+      const chunks: string[] = []
+      if (currentText) {
+        chunks.push(`[CURRENT PAGE ${currentPage} (Reader has been paused here for a while)]:\n${currentText.slice(0, 3000)}`)
       }
+
+      if (prevPages.length > 0) {
+        for (const p of prevPages) {
+          if (p.text?.trim()) {
+            chunks.push(`[PREVIOUS PAGE ${p.page_number} (BASE THE 3 QUIZ QUESTIONS ON THIS CONTENT)]:\n${p.text.trim().slice(0, 4000)}`)
+          }
+        }
+      } else if (currentText) {
+        // First page fallback when no earlier pages exist
+        chunks.push(`[PAGE 1 (BASE THE 3 QUIZ QUESTIONS ON THIS CONTENT)]:\n${currentText.slice(0, 4000)}`)
+      }
+
       if (chunks.length === 0) return
 
       const quiz = await generateComprehensionCheck(
@@ -290,9 +319,10 @@ export function StudyPage({ documentId }: { documentId: string }) {
       const persisted: Quiz = {
         id: crypto.randomUUID(),
         document_id: document.id,
-        title: `Page ${currentPage} Wake-up Quiz`,
+        title: `Page ${currentPage} Recall Booster`,
         kind: 'comprehension',
         difficulty: 'auto',
+        funny_remark: quiz.funny_remark,
         created_at: new Date().toISOString(),
         questions: quiz.questions.map((q, i) => ({
           id: crypto.randomUUID(),
@@ -545,6 +575,16 @@ export function StudyPage({ documentId }: { documentId: string }) {
           </Button>
           <Button variant="ghost" size="icon" onClick={() => app.setRoute({ name: 'quizzes', documentId: document.id })} title="Quick quiz">
             <ListChecks size={14} />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={() => app.setRoute({ name: 'projects', documentId: document.id })}
+            title="Engineer Mode — Build a Capstone Project from this book"
+            aria-label="Engineer Mode Capstone Project"
+            className="text-emerald-600 hover:text-emerald-700 dark:text-emerald-400"
+          >
+            <Terminal size={14} />
           </Button>
           <Button
             variant={panelOpen ? 'primary' : 'ghost'}

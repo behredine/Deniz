@@ -129,6 +129,7 @@ export interface Quiz {
   difficulty: string
   created_at: string
   questions: QuizQuestion[]
+  funny_remark?: string
 }
 
 export interface QuizAttempt {
@@ -249,6 +250,9 @@ export interface AppSettings {
   audio_repeat: 'off' | 'all' | 'one'
   keymap: Record<string, string>
   telemetry_enabled: boolean
+  engineer_mode?: boolean
+  engineer_default_stack?: string
+  engineer_level?: 'beginner' | 'intermediate' | 'advanced'
 }
 
 export type AIOperation =
@@ -266,6 +270,7 @@ export type AIOperation =
   | 'notebook_compile'
   | 'slide_edit'
   | 'classify'
+  | 'engineer_project'
 
 export interface AIContext {
   document_id?: string
@@ -328,4 +333,46 @@ export interface CompiledNotebook {
   total_notes_compiled: number
   chapters: CompiledChapter[]
   key_themes?: string[]
+}
+
+export interface ProjectMilestone {
+  id: string
+  title: string
+  concept_connection: string
+  overview: string
+  step_by_step: string[]
+  starter_code?: string
+  starter_code_filename?: string
+  starter_code_lang?: string
+  verification_steps: string[]
+  test_command?: string
+  completed: boolean
+}
+
+export interface EngineerProject {
+  id: string
+  document_id: string
+  title: string
+  tagline: string
+  tech_stack: string[]
+  difficulty: 'beginner' | 'intermediate' | 'advanced'
+  user_level: string
+  weak_concepts_targeted: string[]
+  questions_addressed: string[]
+  overview: string
+  why_this_project: string
+  architecture_diagram?: string
+  milestones: ProjectMilestone[]
+  status: 'in_progress' | 'completed'
+  created_at: string
+  updated_at: string
+}
+
+export interface EngineerProjectScoping {
+  tech_stack: string
+  custom_stack?: string
+  experience_level: 'beginner' | 'intermediate' | 'advanced'
+  scope: 'weekend' | 'portfolio' | 'production'
+  domain_interest: string
+  custom_idea?: string
 }

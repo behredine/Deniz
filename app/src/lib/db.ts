@@ -270,6 +270,25 @@ CREATE TABLE IF NOT EXISTS notes (
   created_at       TEXT NOT NULL,
   updated_at       TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS engineer_projects (
+  id                     TEXT PRIMARY KEY,
+  document_id            TEXT NOT NULL,
+  title                  TEXT NOT NULL,
+  tagline                TEXT,
+  tech_stack             TEXT NOT NULL,
+  difficulty             TEXT NOT NULL,
+  user_level             TEXT,
+  weak_concepts_targeted TEXT,
+  questions_addressed    TEXT,
+  overview               TEXT NOT NULL,
+  why_this_project       TEXT,
+  architecture_diagram   TEXT,
+  milestones_json        TEXT NOT NULL,
+  status                 TEXT NOT NULL DEFAULT 'in_progress',
+  created_at             TEXT NOT NULL,
+  updated_at             TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_engineer_projects_doc ON engineer_projects (document_id, created_at DESC);
 `
 
 export async function getDB(): Promise<SqlJsDb> {
@@ -288,6 +307,29 @@ export async function getDB(): Promise<SqlJsDb> {
         db.run('ALTER TABLE ai_providers ADD COLUMN model TEXT')
       } catch {
         /* column already present */
+      }
+      try {
+        db.run(`CREATE TABLE IF NOT EXISTS engineer_projects (
+          id                     TEXT PRIMARY KEY,
+          document_id            TEXT NOT NULL,
+          title                  TEXT NOT NULL,
+          tagline                TEXT,
+          tech_stack             TEXT NOT NULL,
+          difficulty             TEXT NOT NULL,
+          user_level             TEXT,
+          weak_concepts_targeted TEXT,
+          questions_addressed    TEXT,
+          overview               TEXT NOT NULL,
+          why_this_project       TEXT,
+          architecture_diagram   TEXT,
+          milestones_json        TEXT NOT NULL,
+          status                 TEXT NOT NULL DEFAULT 'in_progress',
+          created_at             TEXT NOT NULL,
+          updated_at             TEXT NOT NULL
+        )`)
+        db.run('CREATE INDEX IF NOT EXISTS idx_engineer_projects_doc ON engineer_projects (document_id, created_at DESC)')
+      } catch {
+        /* table already present */
       }
       await persist(db)
       return { db }

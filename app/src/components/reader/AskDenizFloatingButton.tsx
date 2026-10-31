@@ -79,7 +79,7 @@ export function AskDenizFloatingButton({
         setPos({
           x,
           y,
-          text: text.slice(0, 3000),
+          text: text.slice(0, 32000),
           placeBelow,
         })
       } catch {

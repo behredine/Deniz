@@ -2,11 +2,11 @@
 // the app. The estimate is intentionally conservative for mixed PDF text.
 
 export const TOKEN_BUDGETS = {
-  selection: 800,
-  selectionContext: 180,
-  chapter: 1500,
-  quiz: 1500,
-  default: 2200,
+  selection: 4000,
+  selectionContext: 600,
+  chapter: 3000,
+  quiz: 2000,
+  default: 4000,
 } as const
 
 export function estimateTokens(text: string): number {

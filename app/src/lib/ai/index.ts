@@ -2,7 +2,7 @@
 // Handles: retrieval-informed context building, model routing, caching,
 // usage recording, and error handling with graceful fallbacks.
 
-import type { AIContext, AIOperation, AIProvider, AIProviderKind, Note, CompiledNotebook, CompiledSection } from '../../types'
+import type { AIContext, AIOperation, AIProvider, AIProviderKind, Note, CompiledNotebook, CompiledSection, EngineerProjectScoping } from '../../types'
 import { db } from './cache'
 import { pickModel, estimateCost } from './router'
 import { createProvider, isLocalProvider, type ChatMessage } from './providers'
@@ -14,10 +14,12 @@ import {
   validateNoteGen,
   validateNotebookCompile,
   validateSlideEdit,
+  validateEngineerProject,
   QUIZ_SCHEMA,
   COMPREHENSION_SCHEMA,
   CONCEPT_EXTRACT_SCHEMA,
   NOTE_GEN_SCHEMA,
+  ENGINEER_PROJECT_SCHEMA,
   type NoteGenOutput,
 } from './schemas'
 import { TOKEN_BUDGETS, compactExcerpt, firstAndLastSlices, trimToTokens } from './budget'
@@ -168,9 +170,9 @@ function buildContextText(ctx: AIContext | undefined, operation: AIOperation): s
   if (ctx.selected_text) {
     if (ctx.section_title) parts.push(`[Current section: ${ctx.section_title}]`)
     if (ctx.page_number) parts.push(`[Current page: ${ctx.page_number}]`)
-    // Selection Q&A is deliberately excerpt-only: selected text plus one
-    // short neighboring sentence, never a full page or chapter.
-    const selected = compactExcerpt(ctx.selected_text, TOKEN_BUDGETS.selection)
+    // Preserve full selected text for note generation and detailed questions, avoid aggressive truncation
+    const selectionBudget = operation === 'note_gen' ? 6000 : TOKEN_BUDGETS.selection
+    const selected = compactExcerpt(ctx.selected_text, selectionBudget)
     const surrounding = ctx.chunks?.find((chunk) => !chunk.includes(selected.slice(0, 40))) ?? ''
     parts.push(`[Selected text from document]\n${selected}`)
     if (surrounding) parts.push(`[Nearby context]\n${compactExcerpt(surrounding, TOKEN_BUDGETS.selectionContext)}`)
@@ -214,13 +216,13 @@ function buildSystemPrompt(op: AIOperation, options?: { isFollowUp?: boolean }):
     case 'comprehension':
       return (
         base +
-        ' You are creating a quick 3-question active recall check to verify true conceptual understanding.\n\n' +
+        ' You are creating an encouraging 3-question active recall check designed to give a reader a motivating confidence boost when they have paused or gotten stuck on a page.\n\n' +
         'RULES:\n' +
-        '1. Do NOT copy-paste sentences or test trivial surface wording from the page.\n' +
-        '2. Test conceptual understanding, causal mechanisms, and practical reasoning of the ideas on this page.\n' +
-        '3. Stay strictly focused on the subject matter covered on this page.\n' +
-        '4. Each question must have 4 plausible options with one clear correct answer and an insightful explanation.\n\n' +
-        'Respond ONLY with JSON: {"questions":[{"question":string,"options":[string × 4],"correct_idx":number,"explanation":string}]}.'
+        '1. The questions MUST test concepts, mechanisms, and key ideas from the PREVIOUS/PRECEDING pages provided in the context (what the reader has already covered), NOT difficult unabsorbed material from the page they are currently lingering on. Testing what they already know gives them an immediate psychological win and solidifies prerequisites.\n' +
+        '2. Provide a "funny_remark": A witty, humorous, page-relevant 1-2 sentence remark acknowledging that they have been staring intensely at or daydreaming on the current page/topic, playfully teasing them (e.g. having a staring contest with the page, or getting lost in deep philosophical wonder), and inviting them to score some easy confidence-boosting points on the earlier pages.\n' +
+        '3. Do NOT copy-paste sentences or test trivial surface memorization; test conceptual mechanisms.\n' +
+        '4. Each question must have 3-4 plausible options with one clear correct answer and an insightful explanation.\n\n' +
+        'Respond ONLY with JSON: {"title":string,"funny_remark":string,"questions":[{"question":string,"options":[string × 3-4],"correct_idx":number,"explanation":string}]}.'
       )
     case 'knowledge_map':
       return (
@@ -241,21 +243,21 @@ function buildSystemPrompt(op: AIOperation, options?: { isFollowUp?: boolean }):
       return (
         base +
         ' You are an expert cognitive educator and master study coach creating a high-yield, memorable study note for a student.\n\n' +
-        'PEDAGOGICAL PHILOSOPHY (COGNITIVE ANCHORING):\n' +
-        '- A great study note is NOT a summary, transcript, or copy-paste of what was read. Do NOT repeat or regurgitate the source text.\n' +
+        'PEDAGOGICAL PHILOSOPHY (COGNITIVE ANCHORING & THOROUGH ACCURACY):\n' +
+        '- A great study note is NOT a superficial transcript or copy-paste of what was read. Do NOT mindlessly repeat verbatim text.\n' +
         '- Its purpose is to be a powerful COGNITIVE ANCHOR: something special that triggers instant, durable recall ("What was this really about, why does it matter, and how do I use it?").\n' +
-        '- Keep the note LEAN, SHARP, AND HIGH-YIELD. Absolutely DO NOT make it bulky or a wall of text.\n\n' +
+        '- Maintain full accuracy and technical depth. If the user instruction or source text covers complex concepts, multiple stages, code, or nuances, do NOT omit or drop them; explain them clearly with structured markdown headers, bullet points, and code blocks.\n\n' +
         'CORE STRUCTURE & PRINCIPLES (ADAPTIVE & NON-DETERMINISTIC):\n' +
         '1. THE INTUITIVE ANALOGY (Mandatory Memory Hook):\n' +
         '   Open with a vivid, relatable mental model or real-world analogy that makes the abstract concept stick effortlessly in memory (e.g. for closures: a function carrying an invisible backpack of variables; for promises: a restaurant pager buzzer; for event loop: a single-chef kitchen queue).\n' +
         '2. THE MECHANISM (Under the Hood):\n' +
-        '   In 2-4 punchy, clear bullet points, explain how the mechanism actually functions mechanically or theoretically. Use bold keywords.\n' +
+        '   In clear, well-structured bullet points or numbered steps, explain how the mechanism actually functions mechanically or theoretically. Use bold keywords.\n' +
         '3. MICRO-DEMONSTRATION (Domain-Adaptive):\n' +
-        '   - If code / programming: Provide a clean, minimal 3-6 line code snippet showing the core mechanism with concise inline comments. (Do not paste bloated boilerplate).\n' +
+        '   - If code / programming: Provide clean, idiomatic code snippets demonstrating the core mechanism with concise comments.\n' +
         '   - If mathematics / physics: Provide the core formula formatted in LaTeX ($...$ inline, $$...$$ display) with brief intuitive explanation of variables.\n' +
-        '   - If humanities / business / conceptual: Provide a concrete 1-2 sentence scenario or practical rule of thumb.\n' +
+        '   - If humanities / business / conceptual: Provide concrete scenarios, case studies, or practical rules of thumb.\n' +
         '4. THE SUBTLE "GOTCHA" / PITFALL:\n' +
-        '   Highlight the #1 subtle trap, common misconception, or edge case that students get wrong.\n' +
+        '   Highlight subtle traps, common misconceptions, edge cases, or performance considerations that students get wrong.\n' +
         '5. DIAGRAMS ARE STRICTLY SELECTIVE, NOT MANDATORY:\n' +
         '   Do NOT embed Mermaid flowcharts unless the concept is an authentic multi-stage system architecture or state machine that cannot be understood in text. For 90%+ of concepts (language features, variables, principles, prose), DO NOT include a diagram. Never invent distorted or arbitrary flowcharts.\n' +
         '6. NO CHATBOT FILLER: No pleasantries, no greetings, no preambles ("Here is your note:").\n\n' +
@@ -304,6 +306,34 @@ function buildSystemPrompt(op: AIOperation, options?: { isFollowUp?: boolean }):
         '7. Provide a concise 1-sentence "summary" describing the modification.\n' +
         '8. Respond ONLY with valid JSON matching:\n' +
         '{"title":string,"content":string,"takeaway":string,"diagram":string|null,"layout":"2-column"|"split-card"|"hero-math"|"single","objectives":[string],"self_assessment":[string],"summary":string}.'
+      )
+    case 'engineer_project':
+      return (
+        base +
+        ' You are an elite Principal Software Architect and Tech Mentor designing a hands-on Capstone Engineering Project for a software engineer or developer who just read a technical book or paper.\n\n' +
+        'PHILOSOPHY — OVERCOMING BLANK-CANVAS PARALYSIS:\n' +
+        '- Programmers learn by building real, working systems, not by passive reading.\n' +
+        '- The biggest obstacle programmers face is starting: blank-canvas paralysis, unclear scaffolding, or picking an overwhelming scope.\n' +
+        '- This project MUST be genuinely exciting, portfolio-worthy, and directly implement the architectural patterns and mechanisms from the book.\n' +
+        '- CRITICAL DIRECTIVE: Directly analyze the learner\'s journey (their asked questions, quiz scores, and weak concepts). Design project milestones that deliberately force the developer to implement and conquer their weak concepts hands-on!\n\n' +
+        'REQUIREMENTS:\n' +
+        '1. TITLE & HOOK: A punchy, impressive project title (e.g. "MiniRaft: Distributed Consensus Engine", "LiteVector: HNSW Vector Search Server", "AsyncKVS: LSM-Tree Key-Value Store").\n' +
+        '2. TAGLINE: A compelling 1-sentence description of what this system does and what it demonstrates.\n' +
+        '3. TECH STACK: Strictly tailored to the user\'s chosen language/ecosystem (e.g. Rust, TypeScript, Python, Go, C++) with modern, industry-standard libraries.\n' +
+        '4. TARGETED CONCEPTS & WEAKNESSES: Explicitly list which concepts from the book and which user weak spots are solved by building this project.\n' +
+        '5. SYSTEM ARCHITECTURE & DIAGRAM: Provide an overview and a clean, valid Mermaid flowchart (graph LR or graph TD) showing component interactions and data pipelines.\n' +
+        '6. PROGRESSIVE 3-5 MILESTONES (ZERO-TO-HERO SCAFFOLDING):\n' +
+        '   Each milestone must guide the engineer seamlessly without overwhelming them:\n' +
+        '   - title: Milestone name (e.g. "Milestone 1: Core Storage Engine & Write-Ahead Log")\n' +
+        '   - concept_connection: Explains which chapter/concept from the book this exercises\n' +
+        '   - overview: What this milestone achieves and why it is designed this way\n' +
+        '   - step_by_step: 3-5 actionable implementation instructions\n' +
+        '   - starter_code: Practical boilerplate skeleton code (types, structs, traits, interfaces, or entry function) with comments guiding where to write logic\n' +
+        '   - starter_code_filename: Canonical filename (e.g. "src/storage/wal.rs", "src/engine.ts")\n' +
+        '   - starter_code_lang: Language tag (rust, typescript, python, go, cpp)\n' +
+        '   - verification_steps: Exact instructions on how to test that this milestone works (unit tests, curl, benchmark)\n' +
+        '   - test_command: Command line to run to verify (e.g. "cargo test test_wal_recovery", "npm test")\n\n' +
+        'OUTPUT FORMAT: Respond ONLY with valid JSON matching the schema.'
       )
     default: {
       const greetingDirective = options?.isFollowUp
@@ -419,9 +449,14 @@ export async function generateComprehensionCheck(
   settings: Parameters<typeof askAI>[1],
 ): Promise<ReturnType<typeof validateQuiz>['data']> {
   const pageStr = context.page_number ? `page ${context.page_number}` : 'the current page'
-  const prompt = `Create a 3-question active recall check testing conceptual mastery of the key ideas introduced on ${pageStr}.
-Evaluate whether the student understands how and why the core mechanisms work, rather than testing verbatim sentence memorization.
-Keep all 3 questions strictly focused on the concepts of ${pageStr}.`
+  const prompt = `The reader has paused and lingered on ${pageStr} for a while.
+Rather than interrogating them on difficult or unabsorbed new ideas from ${pageStr}, create a 3-question active recall check based STRICTLY on the PREVIOUS/PRECEDING pages provided in the context.
+This gives the student a motivating, satisfying confidence boost by testing concepts and mechanisms they have already encountered and know.
+
+Requirements:
+1. "funny_remark": Write a witty, charming, and humorous 1-2 sentence teaser about staring at or getting stuck on ${pageStr} (relating humorously to the topic of ${pageStr}), inviting them to take a breather and score some easy points from the earlier pages.
+2. "questions": 3 active recall questions focused on concepts from the PREVIOUS pages in the context.
+3. Keep the tone friendly, funny, and motivating.`
 
   const res = await askAI(
     {
@@ -469,8 +504,8 @@ export async function generateStudyNote(
   settings: Parameters<typeof askAI>[1],
 ): Promise<NoteGenOutput> {
   const prompt = opts.instruction.trim()
-    ? `Create a study note based on the following instruction: ${opts.instruction.trim()}`
-    : 'Create a concise, high-yield study note summarizing the essential concept from the selected text or excerpt.'
+    ? `Create a comprehensive, high-yield study note based on the following instruction: ${opts.instruction.trim()}`
+    : 'Create a comprehensive, high-yield study note summarizing the essential concepts from the selected text or excerpt.'
 
   const res = await askAI(
     {
@@ -480,7 +515,7 @@ export async function generateStudyNote(
       modelOverride: opts.modelOverride,
       jsonMode: true,
       jsonSchema: NOTE_GEN_SCHEMA.jsonSchema(),
-      maxTokens: 2000,
+      maxTokens: 4000,
     },
     settings,
   )
@@ -527,8 +562,8 @@ export async function compileNotebookAI(
       prompt,
       modelOverride: opts.modelOverride,
       jsonMode: true,
-      maxTokens: 4096,
-      timeoutMs: 60000,
+      maxTokens: 6000,
+      timeoutMs: 90000,
     },
     settings,
   )
@@ -536,23 +571,29 @@ export async function compileNotebookAI(
   const parsed = extractJsonBlock(res.text)
   const validated = validateNotebookCompile(parsed)
 
-  const fallbackChapters = [
-    {
-      title: 'Core Concepts & Study Notes',
-      summary: `Compiled study notes for ${opts.documentTitle}.`,
-      sections: opts.notes.map((n) => {
-        const hasCode = /```(?:js|javascript|ts|typescript|py|python|html|css|sql|json|[a-z]+)\b/i.test(n.content || '')
-        return {
-          title: n.title,
-          content: n.content,
-          source_pages: n.page_number ? [n.page_number] : undefined,
-          takeaway: n.tags?.join(', '),
-          diagram: undefined,
-          layout: (hasCode ? 'split-card' : 'single') as 'split-card' | 'single',
-        }
-      }),
-    },
-  ]
+  // Group notes intelligently by chapter for the fallback
+  const groupedByChapter: Record<string, Note[]> = {}
+  for (const n of opts.notes) {
+    const ch = n.chapter_title?.trim() || 'Core Concepts & Study Notes'
+    if (!groupedByChapter[ch]) groupedByChapter[ch] = []
+    groupedByChapter[ch].push(n)
+  }
+
+  const fallbackChapters = Object.entries(groupedByChapter).map(([chTitle, chNotes]) => ({
+    title: chTitle,
+    summary: `Curated study notes covering ${chTitle.toLowerCase()} for ${opts.documentTitle}.`,
+    sections: chNotes.map((n) => {
+      const hasCode = /```(?:js|javascript|ts|typescript|py|python|html|css|sql|json|[a-z]+)\b/i.test(n.content || '')
+      return {
+        title: n.title,
+        content: n.content,
+        source_pages: n.page_number ? [n.page_number] : undefined,
+        takeaway: n.tags?.join(', '),
+        diagram: undefined,
+        layout: (hasCode ? 'split-card' : 'single') as 'split-card' | 'single',
+      }
+    }),
+  }))
 
   const rawChapters = validated.valid && validated.data ? validated.data.chapters : fallbackChapters
   const completeChapters = rawChapters.map((ch) => ({
@@ -643,6 +684,80 @@ export async function editSlideAI(
     updatedSection,
     summary: validated.data.summary || 'Slide updated successfully.',
   }
+}
+
+export async function generateEngineerProject(
+  data: {
+    documentTitle: string
+    author?: string
+    completionPct: number
+    scoping: EngineerProjectScoping
+    askedQuestions: { question: string; created_at?: string }[]
+    weakConcepts: { name: string; confidence: number; times_missed?: number }[]
+    quizzesSummary: { title: string; score: number }[]
+    keyExcerpts: string[]
+  },
+  settings: Parameters<typeof askAI>[1],
+): Promise<ReturnType<typeof validateEngineerProject>['data']> {
+  const stack = data.scoping.custom_stack?.trim() || data.scoping.tech_stack
+  const level = data.scoping.experience_level
+  const scope = data.scoping.scope
+  const customIdea = data.scoping.custom_idea?.trim()
+
+  const prompt = `Design a comprehensive, hands-on, portfolio-worthy Capstone Engineering Project based on the book "${data.documentTitle}".
+
+DEVELOPER CALIBRATION & INTAKE PREFERENCES:
+- Target Tech Stack: ${stack}
+- Experience Level: ${level}
+- Target Scope: ${scope === 'weekend' ? 'Weekend Hack (focused 3-5h core algorithm implementation)' : scope === 'portfolio' ? 'Solid Portfolio Project (1-2 weeks modular CLI/service)' : 'Production-Ready System (3-4 weeks with concurrency, telemetry & tests)'}
+- Application Domain: ${data.scoping.domain_interest}
+${customIdea ? `- Developer's Custom Vision / Idea: "${customIdea}"` : ''}
+
+LEARNING TELEMETRY & INSIGHTS FROM THIS READER:
+- Reading Completion: ${Math.round(data.completionPct * 100)}% of book read
+- Questions Asked by Developer during study:
+${data.askedQuestions.length > 0 ? data.askedQuestions.map((q) => `  * "${q.question}"`).join('\n') : '  * (Focused on deep reading of core system mechanisms)'}
+- Weak Concepts / Struggle Areas from Quizzes:
+${data.weakConcepts.length > 0 ? data.weakConcepts.map((c) => `  * ${c.name} (Confidence: ${Math.round(c.confidence * 100)}%, missed ${c.times_missed ?? 1}x)`).join('\n') : '  * (Solid foundational recall across chapters)'}
+- Past Quizzes Taken:
+${data.quizzesSummary.length > 0 ? data.quizzesSummary.map((q) => `  * ${q.title} (Score: ${Math.round(q.score * 100)}%)`).join('\n') : '  * (Self-paced study)'}
+
+CORE INSTRUCTIONS:
+1. OVERCOME BLANK-CANVAS PARALYSIS:
+   Make starting effortless. The hardest part for engineers is staring at an empty terminal.
+   Provide 3 to 5 progressive milestones from zero to a working system.
+2. DELIBERATELY TARGET WEAK CONCEPTS & ASKED QUESTIONS:
+   Explicitly connect milestones to the concepts the user struggled with or asked about, so building this project permanently cures those gaps.
+3. CONCRETE STARTER BOILERPLATE:
+   For each milestone, provide real starter code (structs, interfaces, traits, function signatures with comments) in ${stack} so the developer can immediately create files and start filling in logic.
+4. SYSTEM ARCHITECTURE DIAGRAM:
+   Provide a clean Mermaid flowchart ("architecture_diagram") representing the components and data flow (e.g. graph TD or graph LR).
+5. SELF-TESTING COMMANDS:
+   Provide the exact verification steps and command (e.g. \`cargo test\`, \`npm test\`, \`pytest\`) for each milestone.
+
+Generate the project blueprint strictly adhering to the JSON schema.`
+
+  const res = await askAI(
+    {
+      operation: 'engineer_project',
+      prompt,
+      context: {
+        chunks: data.keyExcerpts.slice(0, 12),
+      },
+      jsonMode: true,
+      jsonSchema: ENGINEER_PROJECT_SCHEMA.jsonSchema(),
+      maxTokens: 3500,
+      timeoutMs: 65000,
+    },
+    settings,
+  )
+
+  const parsed = extractJsonBlock(res.text)
+  const validated = validateEngineerProject(parsed)
+  if (!validated.valid || !validated.data) {
+    throw new Error(`Project generation failed validation: ${validated.errors.join('; ')}`)
+  }
+  return validated.data
 }
 
 export { extractJsonBlock, sanitizeChatOutput }

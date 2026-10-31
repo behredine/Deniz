@@ -83,6 +83,18 @@ export const NOTE_CASES: NoteCase[] = [
     response: 'self-attention, positional encoding, encoder, decoder',
     expectContent: ['self-attention', 'positional encoding'],
   },
+  {
+    name: 'truncated long json object',
+    response: '{"title":"Raft Consensus Algorithm","content":"# Mechanics\\n\\nRaft divides consensus into leader election, log replication, and safety. When a leader fails, nodes transition to candidates and increment the current term.',
+    expectTitle: 'Raft Consensus Algorithm',
+    expectContent: ['Raft divides consensus into leader election', 'increment the current term'],
+  },
+  {
+    name: 'extensive long technical note with code',
+    response: '{"title":"React Reconciliation","content":"# Reconciliation Process\\n\\nReact uses a virtual DOM diffing algorithm with O(n) heuristic complexity.\\n\\n```typescript\\nfunction diff(oldTree, newTree) {\\n  return patches;\\n}\\n```\\n\\n> 💡 **Takeaway:** Never mutate state directly."}',
+    expectTitle: 'React Reconciliation',
+    expectContent: ['virtual DOM diffing algorithm', 'function diff', 'Never mutate state directly'],
+  },
 ]
 
 export interface NoteTestResult {

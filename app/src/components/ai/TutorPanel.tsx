@@ -49,6 +49,58 @@ const QUICK_ACTIONS = [
   'Quiz me on this',
 ]
 
+const SAVE_INTENT_PATTERN =
+  /(?:(?:and\s+)?(?:please\s+)?(?:save|add|put|store|keep|copy)\s+(?:this|that|it|the\s+result|the\s+summary|the\s+explanation|the\s+answer)?\s*(?:in|into|to)\s*(?:my\s+)?(?:notes?|notebook)|(?:and\s+)?(?:make|take)\s+a\s+note\s*(?:of\s+(?:this|it|that))?(?:\s+(?:in|into|to)\s*(?:my\s+)?(?:notes?|notebook))?|(?:and\s+)?note\s+(?:this|that|it)\s*(?:down)?(?:\s+(?:in|into|to)\s*(?:my\s+)?(?:notes?|notebook))?|save\s+as\s+(?:a\s+)?note)/i
+
+const STANDALONE_SAVE_PATTERN =
+  /^\s*(?:please\s+)?(?:save|add|put|store|keep|copy)\s*(?:this|that|it|the\s+above|the\s+previous|the\s+last\s+(?:response|message|answer))?\s*(?:in|into|to)?\s*(?:my\s+)?(?:notes?|notebook)(?:\s+please)?\.?\s*$/i
+
+const STANDALONE_NOTE_PATTERN =
+  /^\s*(?:(?:make|take)\s+a\s+note(?:\s+(?:of\s+this|of\s+that|of\s+it))?|note\s+(?:this|that|it)\s*(?:down)?|save\s+as\s+(?:a\s+)?note)(?:\s+(?:in|into|to)\s*(?:my\s+)?(?:notes?|notebook))?\.?\s*$/i
+
+function cleanNoteContent(content: string): string {
+  let cleaned = content.trim()
+  // Strip introductory assistant greetings
+  cleaned = cleaned.replace(
+    /^(?:(?:Certainly!|Certainly,|Sure!|Sure,|Of course!|Of course,|Great question!|Here is|Here's|I'd be happy to explain)[^\n]*\n+)+/i,
+    '',
+  )
+  // Strip trailing polite sign-offs
+  cleaned = cleaned.replace(
+    /\n+(?:(?:Hope this helps!|Let me know if you (?:have|need)|Feel free to ask)[^\n]*\s*)+$/i,
+    '',
+  )
+  return cleaned.trim() || content.trim()
+}
+
+function deriveNoteTitle(content: string, fallbackQuery?: string): string {
+  // 1. Look for markdown header # Title or ## Title or ### Title
+  const headingMatch = content.match(/^#{1,3}\s+(.+)$/m)
+  if (headingMatch && headingMatch[1].trim()) {
+    return headingMatch[1].replace(/📝\s*Study Note:\s*/i, '').trim().slice(0, 80)
+  }
+  // 2. Look for **Title** on the first line
+  const boldMatch = content.match(/^\*\*([^*]+)\*\*/m)
+  if (boldMatch && boldMatch[1].trim().length > 3 && boldMatch[1].trim().length < 80) {
+    return boldMatch[1].trim()
+  }
+  // 3. Fallback from query if query is a clear topic
+  if (fallbackQuery) {
+    const cleanedQuery = fallbackQuery
+      .replace(/^(?:explain|what is|how does|summarize|tell me about|can you explain)\s+/i, '')
+      .replace(/(?:and\s+)?(?:save|add)\s+(?:this\s+)?to\s+(?:my\s+)?notebook.*$/i, '')
+      .replace(/[?.!]+$/, '')
+      .trim()
+    if (cleanedQuery.length > 3 && cleanedQuery.length < 80) {
+      return cleanedQuery.charAt(0).toUpperCase() + cleanedQuery.slice(1)
+    }
+  }
+  // 4. First line cleaned
+  const firstLine = content.split('\n').find((l) => l.trim().length > 0) || ''
+  const sanitized = firstLine.replace(/[*#>`]/g, '').trim().slice(0, 60)
+  return sanitized || 'AI Study Note'
+}
+
 export function TutorPanel({
   onClose,
   onToggleFullscreen,
@@ -129,15 +181,13 @@ export function TutorPanel({
     async (msgId: string, content: string) => {
       if (!document || savedNoteMsgIds[msgId]) return
       try {
-        const headingMatch = content.match(/^#{1,3}\s+(.+)$/m)
-        const rawTitle = headingMatch
-          ? headingMatch[1].replace(/📝\s*Study Note:\s*/i, '').trim()
-          : content.split('\n')[0]?.replace(/[*#>`]/g, '').trim().slice(0, 60) || 'AI Chat Note'
+        const rawTitle = deriveNoteTitle(content)
+        const cleanedBody = cleanNoteContent(content)
         const sec = useReader.getState().sections.find((s) => s.id === currentSectionId)
         await saveGeneratedNote({
           documentId: document.id,
           title: rawTitle,
-          content,
+          content: cleanedBody,
           pageNumber: pageNumber || document.last_page,
           chapterTitle: sec?.title,
           tags: ['chat-note'],
@@ -260,12 +310,10 @@ export function TutorPanel({
     }
     setError(null)
 
-    // Check if this is a /note command
-    const isNoteCommand = /^\s*\/note(?:\s+([\s\S]*))?$/i.test(trimmed)
+    // 1. Explicit /note command
+    const isExplicitNote = /^\s*\/note(?:\s+([\s\S]*))?$/i.test(trimmed)
     const noteInstructionMatch = trimmed.match(/^\s*\/note(?:\s+([\s\S]*))?$/i)
-    const rawNoteInstruction = noteInstructionMatch?.[1]?.trim() ?? ''
-
-    trackAiTutorQuery(activeProvider?.name || 'unknown', activeProvider?.model || 'auto', isNoteCommand ? 'explain' : 'custom')
+    let rawNoteInstruction = noteInstructionMatch?.[1]?.trim() ?? ''
 
     // Ensure we are tied to this book's conversation in local SQLite
     let convId = activeConversationId
@@ -274,6 +322,73 @@ export function TutorPanel({
       convId = useAI.getState().activeConversationId
     }
     if (!convId) convId = crypto.randomUUID()
+
+    // 2. Standalone save request for previous message (e.g. "save to notebook", "add this to notes", "note this down")
+    const isStandaloneSave =
+      STANDALONE_SAVE_PATTERN.test(trimmed) || STANDALONE_NOTE_PATTERN.test(trimmed)
+
+    if (isStandaloneSave) {
+      const lastAssistantMsg = [...messages].reverse().find((m) => m.role === 'assistant')
+      if (lastAssistantMsg) {
+        setInput('')
+        // Post user request turn immediately
+        await addMessage({
+          conversation_id: convId,
+          role: 'user',
+          content: trimmed,
+        })
+        const title = deriveNoteTitle(lastAssistantMsg.content)
+        const cleanedBody = cleanNoteContent(lastAssistantMsg.content)
+        const sec = useReader.getState().sections.find((s) => s.id === currentSectionId)
+        const note = await saveGeneratedNote({
+          documentId: document.id,
+          title,
+          content: cleanedBody,
+          pageNumber: pageNumber || document.last_page,
+          chapterTitle: sec?.title,
+          tags: ['chat-note'],
+        })
+        await useNotes.getState().loadNotes(document.id)
+        setSavedNoteMsgIds((prev) => ({ ...prev, [lastAssistantMsg.id]: true }))
+
+        await addMessage({
+          conversation_id: convId,
+          role: 'assistant',
+          content: `📝 **Saved to Notebook!**\n\nI have saved "**${title}**" to your study notebook for *${document.title}*. You can review and compile it at any time in Notebooks.`,
+          context_json: JSON.stringify({
+            is_note: true,
+            note_id: note.id,
+            document_id: document.id,
+            note_title: title,
+          }),
+        })
+        return
+      } else if (!selectedText) {
+        await addMessage({
+          conversation_id: convId,
+          role: 'assistant',
+          content:
+            '📝 **Save to Notebook:**\n\n' +
+            '• **To save an explanation:** Ask a question first, then say `save to notebook` (or click the **Save Note** button under the reply).\n' +
+            '• **To note from reading:** Highlight any text in the reader, then type `save to notebook` or `/note`.\n' +
+            '• **Direct command:** Type `/note summarize [concept]` at any time.',
+        })
+        return
+      }
+    }
+
+    // 3. Combined question + save intent: e.g. "explain X and save it to my notebook"
+    const hasSaveIntent = SAVE_INTENT_PATTERN.test(trimmed)
+    const isNoteCommand = isExplicitNote || hasSaveIntent || (isStandaloneSave && !!selectedText)
+
+    if (hasSaveIntent && !isExplicitNote) {
+      rawNoteInstruction = trimmed
+        .replace(SAVE_INTENT_PATTERN, '')
+        .replace(/[,.]\s*$/, '')
+        .trim() || trimmed
+    }
+
+    trackAiTutorQuery(activeProvider?.name || 'unknown', activeProvider?.model || 'auto', isNoteCommand ? 'explain' : 'custom')
 
     // Scenario C fallback: no selection, no instruction, and no document context
     if (isNoteCommand && !rawNoteInstruction && !selectedText && !document) {
@@ -345,10 +460,10 @@ export function TutorPanel({
         if (!finalInstruction) {
           if (currentSelection) {
             finalInstruction =
-              'Distill this selection into an exceptional, non-bulky study note with an intuitive analogy, core mechanism, minimal code or concrete example if applicable, common pitfall, and memorable takeaway. Do not copy-paste or repeat what was read.'
+              'Distill this selection into an exceptional, thorough study note with an intuitive analogy, core mechanism, minimal code or concrete example if applicable, common pitfall, and memorable takeaway. Retain all key mechanics without omitting important details.'
           } else {
             finalInstruction =
-              'Distill the key concept from this page into an exceptional, non-bulky study note with an intuitive analogy, core mechanism, minimal code or concrete example if applicable, common pitfall, and memorable takeaway. Do not copy-paste or repeat what was read.'
+              'Distill the key concept from this page into an exceptional, thorough study note with an intuitive analogy, core mechanism, minimal code or concrete example if applicable, common pitfall, and memorable takeaway. Retain all key mechanics without omitting important details.'
           }
         }
 
@@ -385,7 +500,7 @@ export function TutorPanel({
 
         const assistantMessageContent = `### 📝 Study Note: ${noteData.title}\n\n${noteData.content}${takeawayMd}${tagsMd}`
 
-        await addMessage({
+        const noteMsgId = await addMessage({
           conversation_id: convId,
           role: 'assistant',
           content: assistantMessageContent,
@@ -396,6 +511,9 @@ export function TutorPanel({
             note_title: noteData.title,
           }),
         })
+        if (noteMsgId) {
+          setSavedNoteMsgIds((prev) => ({ ...prev, [noteMsgId]: true }))
+        }
       } else {
         // Stream the reply into a placeholder message. On a CPU-only local
         // model a non-streaming request leaves the panel blank for minutes,
@@ -676,7 +794,7 @@ export function TutorPanel({
                   'group max-w-[95%] rounded-xl px-3.5 py-2.5 text-[13px] leading-relaxed shadow-xs transition-all',
                   m.role === 'user'
                     ? 'ml-auto bg-slate-800 text-white shadow-sm dark:bg-slate-700'
-                    : isNoteMessage
+                    : isNoteSaved
                     ? 'border border-emerald-300/80 bg-emerald-50/50 text-slate-800 shadow-xs dark:border-emerald-700/60 dark:bg-emerald-950/25 dark:text-slate-200'
                     : 'border border-slate-200/70 bg-slate-50/90 text-slate-800 shadow-xs dark:border-slate-700/60 dark:bg-slate-800 dark:text-slate-200',
                 )}
@@ -756,7 +874,7 @@ export function TutorPanel({
                 ) : (
                   <div className="whitespace-pre-wrap">{m.content}</div>
                 )}
-                {isNoteMessage && (
+                {(isNoteMessage || isNoteSaved) && (
                   <div className="mt-3 flex items-center justify-between border-t border-teal-200/70 pt-2 dark:border-teal-800/60">
                     <span className="flex items-center gap-1.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
                       <Check size={12} strokeWidth={2.5} /> Saved to Notebook

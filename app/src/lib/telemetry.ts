@@ -90,7 +90,7 @@ export function trackAppOpened(): void {
 }
 
 // Feature Usage Events
-export function trackFeatureUsed(feature: 'reader' | 'ai_tutor' | 'notebook' | 'quiz' | 'audio' | 'library', details: Record<string, any> = {}): void {
+export function trackFeatureUsed(feature: 'reader' | 'ai_tutor' | 'notebook' | 'quiz' | 'audio' | 'library' | 'projects', details: Record<string, any> = {}): void {
   void trackEvent('feature_used', {
     feature,
     ...details,

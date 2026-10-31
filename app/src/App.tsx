@@ -9,6 +9,7 @@ import { StudyPage } from './pages/Study'
 import { QuizzesPage } from './pages/Quizzes'
 import { ProgressPage } from './pages/Progress'
 import { NotebooksPage } from './pages/Notebooks'
+import { ProjectsPage } from './pages/Projects'
 import { AudioPage } from './pages/Audio'
 import { SettingsPage } from './pages/Settings'
 import { OnboardingPage } from './pages/Onboarding'
@@ -82,6 +83,7 @@ export default function App() {
   useEffect(() => {
     if (route.name === 'study') trackFeatureUsed('reader')
     else if (route.name === 'notebooks') trackFeatureUsed('notebook')
+    else if (route.name === 'projects') trackFeatureUsed('projects')
     else if (route.name === 'quizzes') trackFeatureUsed('quiz')
     else if (route.name === 'audio') trackFeatureUsed('audio')
     else if (route.name === 'library') trackFeatureUsed('library')
@@ -211,6 +213,7 @@ export default function App() {
           {route.name === 'quizzes' && <QuizzesPage documentId={route.documentId} />}
           {route.name === 'progress' && <ProgressPage />}
           {route.name === 'notebooks' && <NotebooksPage documentId={route.documentId} />}
+          {route.name === 'projects' && <ProjectsPage documentId={route.documentId} />}
           {route.name === 'audio' && <AudioPage />}
           {route.name === 'settings' && <SettingsPage />}
           {route.name === 'onboarding' && <OnboardingPage />}

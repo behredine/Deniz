@@ -10,7 +10,7 @@ import { Button } from '../components/ui/button'
 import { Card, CardBody, CardHeader, CardTitle } from '../components/ui/card'
 import { Field, Input, Select } from '../components/ui/input'
 import { PageHeader } from '../components/layout/AppShell'
-import { KeyRound, Plus, ShieldCheck, Trash2, DownloadCloud, RefreshCw, ArrowDownCircle, Volume2 } from 'lucide-react'
+import { KeyRound, Plus, ShieldCheck, Trash2, DownloadCloud, RefreshCw, ArrowDownCircle, Volume2, Terminal } from 'lucide-react'
 import { clsx } from 'clsx'
 import { defaultAIStatus, registerOmniRouteKey, isDefaultAIProvider } from '../lib/ai/omniroute'
 import { isLocalBaseUrl, SELECTABLE_AI_MODELS } from '../lib/ai/providers'
@@ -423,6 +423,63 @@ export function SettingsPage() {
           </CardBody>
         </Card>
 
+        {/* Engineer Mode / Software Engineering */}
+        <Card className="border-emerald-500/20">
+          <CardHeader>
+            <div className="flex items-center gap-2">
+              <Terminal size={16} className="text-emerald-600 dark:text-emerald-400" />
+              <CardTitle>Engineer Mode (Learn by Building)</CardTitle>
+            </div>
+          </CardHeader>
+          <CardBody className="space-y-4">
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <div className="text-[13px] font-medium text-slate-800 dark:text-slate-200">
+                  Enable Engineer Mode
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  Synthesize your reading notes, tutor questions, and quiz weak spots into scaffolded coding projects.
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.engineer_mode ?? false}
+                onChange={(e) => void setSettings({ engineer_mode: e.target.checked })}
+                className="h-4 w-4 rounded text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <Field label="Default Tech Stack" hint="Your primary language for capstone scaffolds">
+                <Select
+                  value={settings.engineer_default_stack || 'typescript'}
+                  onChange={(v) => void setSettings({ engineer_default_stack: v })}
+                  options={[
+                    { value: 'typescript', label: 'TypeScript / Node.js' },
+                    { value: 'rust', label: 'Rust / Tokio' },
+                    { value: 'python', label: 'Python / FastAPI' },
+                    { value: 'go', label: 'Go (Golang)' },
+                    { value: 'cpp', label: 'C++20' },
+                    { value: 'react', label: 'React / Fullstack' },
+                  ]}
+                />
+              </Field>
+
+              <Field label="Default Experience Level" hint="Calibrates boilerplate and test depth">
+                <Select
+                  value={settings.engineer_level || 'intermediate'}
+                  onChange={(v) => void setSettings({ engineer_level: v as AppSettings['engineer_level'] })}
+                  options={[
+                    { value: 'beginner', label: 'Beginner / Explorer' },
+                    { value: 'intermediate', label: 'Intermediate / Builder' },
+                    { value: 'advanced', label: 'Senior / Hardcore' },
+                  ]}
+                />
+              </Field>
+            </div>
+          </CardBody>
+        </Card>
+
         {/* Reader */}
         <Card>
           <CardHeader>
@@ -659,7 +716,7 @@ export function SettingsPage() {
                     'concept_relations', 'questions', 'conversations', 'messages', 'quizzes',
                     'quiz_questions', 'quiz_attempts', 'learning_evidence', 'learner_concept_state',
                     'study_sessions', 'page_visits', 'audio_tracks', 'playlists', 'playlist_tracks',
-                    'settings', 'ai_providers', 'ai_usage',
+                    'settings', 'ai_providers', 'ai_usage', 'engineer_projects',
                   ]) {
                     try {
                       d.run(`DROP TABLE IF EXISTS ${t}`)

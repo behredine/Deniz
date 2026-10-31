@@ -19,6 +19,7 @@ import {
   PanelLeftOpen,
   Settings,
   Sun,
+  Terminal,
   TrendingUp,
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
@@ -34,6 +35,7 @@ const MAIN_NAV: { route: Route['name']; label: string; icon: typeof Home }[] = [
   { route: 'quizzes', label: 'Quizzes', icon: ListChecks },
   { route: 'progress', label: 'Progress', icon: TrendingUp },
   { route: 'notebooks', label: 'Notebooks', icon: NotebookPen },
+  { route: 'projects', label: 'Projects', icon: Terminal },
   { route: 'audio', label: 'Audio', icon: Mic2 },
   { route: 'settings', label: 'Settings', icon: Settings },
 ]
