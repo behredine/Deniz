@@ -650,7 +650,7 @@ export function SettingsPage() {
                 <DownloadCloud size={14} className="text-emerald-500" /> Application Updates
               </CardTitle>
               <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-mono font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                v1.0.2
+                v1.0.5
               </span>
             </div>
           </CardHeader>

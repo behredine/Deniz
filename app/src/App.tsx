@@ -43,7 +43,7 @@ export default function App() {
       // Welcome tour only on first install (spec Fix 2)
       const firstRunCompleted = localStorage.getItem('firstRunCompleted') === 'true'
       const existingDocs = useLibrary.getState().documents.length > 0
-      const currentVersion = '1.0.4'
+      const currentVersion = '1.0.5'
       const lastVersion = localStorage.getItem('deniz_app_version')
 
       if (!firstRunCompleted && !existingDocs) {

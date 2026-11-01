@@ -60,6 +60,17 @@ export const useUpdaterStore = create<UpdaterState>((set) => ({
       set({ lastChecked: Date.now() })
 
       if (update) {
+        // If the user is already on this version or higher, don't show prompt
+        const localVersion = localStorage.getItem('deniz_app_version') || '1.0.5'
+        if (localVersion === update.version) {
+          currentUpdateInstance = null
+          set({ status: 'up-to-date', updateInfo: null })
+          if (!options.silent) {
+            toast.info('Deniz is Up to Date', `You are running Deniz v${localVersion}.`)
+          }
+          return
+        }
+
         currentUpdateInstance = update
         set({
           status: 'available',
@@ -115,6 +126,27 @@ export const useUpdaterStore = create<UpdaterState>((set) => ({
           set({ downloadProgress: 100 })
         }
       })
+
+      const installedVer = currentUpdateInstance.version || '1.0.5'
+      localStorage.setItem('deniz_app_version', installedVer)
+      currentUpdateInstance = null
+      set({ status: 'up-to-date', downloadProgress: 100, updateInfo: null })
+
+      toast.success(
+        'Update Installed Successfully',
+        `Deniz has been updated to v${installedVer}. Please restart the app to enjoy the new features.`,
+        { duration: 10000 }
+      )
+
+      try {
+        // @ts-ignore
+        const processMod: any = await import(/* @vite-ignore */ '@tauri-apps/plugin-process')
+        if (processMod && typeof processMod.relaunch === 'function') {
+          await processMod.relaunch()
+        }
+      } catch {
+        console.log('[Updater] Auto-relaunch not available, user can restart the app.')
+      }
     } catch (err: any) {
       const msg = err?.message || String(err)
       console.error('[Updater] Download & Install failed:', err)
