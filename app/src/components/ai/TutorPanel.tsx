@@ -10,6 +10,7 @@ import { askAI, generateStudyNote } from '../../lib/ai'
 import { SELECTABLE_AI_MODELS } from '../../lib/ai/providers'
 import { retrieveContext } from '../../lib/retrieval'
 import { saveGeneratedNote } from '../../lib/notes'
+import { recordQuestionAsked } from '../../lib/learning'
 import { useNotes } from '../../stores/useNotes'
 import {
   X,
@@ -450,6 +451,10 @@ export function TutorPanel({
       content: trimmed,
       context_json: aiContext ? JSON.stringify(aiContext) : undefined,
     })
+
+    if (document) {
+      void recordQuestionAsked(document.id, pageNumber || document.last_page, trimmed)
+    }
 
     setThinkingPhase('answering')
 

@@ -168,6 +168,7 @@ export interface GatheredEngineerContext {
   weakConcepts: { name: string; confidence: number; times_missed: number }[]
   quizzesSummary: { title: string; score: number }[]
   keyExcerpts: string[]
+  tableOfContents?: string[]
 }
 
 export async function gatherEngineerContext(documentId: string): Promise<GatheredEngineerContext | null> {
@@ -182,57 +183,229 @@ export async function gatherEngineerContext(documentId: string): Promise<Gathere
   if (!doc) return null
 
   // 1. Gather questions asked by user to the tutor
-  const questionRows = await queryAll<{ user_text: string; created_at: string }>(
-    'SELECT user_text, created_at FROM questions WHERE document_id = ?1 ORDER BY created_at DESC LIMIT 15',
-    [documentId],
-  )
-  const askedQuestions = questionRows.map((r) => ({
-    question: r.user_text,
-    created_at: r.created_at,
-  }))
+  // Checks BOTH the dedicated questions table and all user messages in AI tutor conversations for this book
+  const questionMap = new Map<string, { question: string; created_at: string }>()
 
-  // 2. Gather weak concepts from learner model
-  const conceptRows = await queryAll<{
-    name: string
-    confidence: number
-    times_missed: number
-  }>(
-    `SELECT c.name, l.confidence, l.times_missed
-     FROM learner_concept_state l
-     JOIN concepts c ON c.id = l.concept_id
-     WHERE c.document_id = ?1
-     ORDER BY l.confidence ASC LIMIT 10`,
-    [documentId],
-  )
-  const weakConcepts = conceptRows.map((r) => ({
-    name: r.name,
-    confidence: r.confidence,
-    times_missed: r.times_missed,
-  }))
+  try {
+    const questionRows = await queryAll<{ user_text: string; created_at: string }>(
+      'SELECT user_text, created_at FROM questions WHERE document_id = ?1 ORDER BY created_at DESC LIMIT 20',
+      [documentId],
+    )
+    for (const r of questionRows) {
+      const q = r.user_text?.trim()
+      if (q && !questionMap.has(q)) {
+        questionMap.set(q, { question: q, created_at: r.created_at })
+      }
+    }
+  } catch (err) {
+    console.warn('Notice querying questions table:', err)
+  }
 
-  // 3. Gather quiz attempts
-  const quizRows = await queryAll<{
-    title: string
-    score: number
-  }>(
-    `SELECT q.title, qa.score
-     FROM quizzes q
-     JOIN quiz_attempts qa ON qa.quiz_id = q.id
-     WHERE q.document_id = ?1
-     ORDER BY qa.completed_at DESC LIMIT 6`,
-    [documentId],
-  )
-  const quizzesSummary = quizRows.map((r) => ({
-    title: r.title,
-    score: r.score,
-  }))
+  try {
+    const msgRows = await queryAll<{ content: string; created_at: string }>(
+      `SELECT m.content, m.created_at
+       FROM messages m
+       JOIN conversations c ON c.id = m.conversation_id
+       WHERE (c.document_id = ?1 OR c.title LIKE ?2) AND m.role = 'user'
+       ORDER BY m.created_at DESC LIMIT 25`,
+      [documentId, `%${doc.title}%`],
+    )
+    for (const r of msgRows) {
+      const q = r.content?.trim()
+      if (q && q.length > 3 && !questionMap.has(q)) {
+        questionMap.set(q, { question: q, created_at: r.created_at })
+      }
+    }
+  } catch (err) {
+    console.warn('Notice querying messages table:', err)
+  }
 
-  // 4. Gather key excerpts from chunks
-  const chunkRows = await queryAll<{ text: string }>(
-    'SELECT text FROM document_chunks WHERE document_id = ?1 ORDER BY chunk_index ASC LIMIT 12',
-    [documentId],
-  )
-  const keyExcerpts = chunkRows.map((r) => r.text)
+  // If no questions found for this specific book, check recent questions asked across any tutor chat
+  if (questionMap.size === 0) {
+    try {
+      const globalMsgRows = await queryAll<{ content: string; created_at: string }>(
+        `SELECT m.content, m.created_at
+         FROM messages m
+         WHERE m.role = 'user' AND length(m.content) > 10
+         ORDER BY m.created_at DESC LIMIT 15`,
+      )
+      for (const r of globalMsgRows) {
+        const q = r.content?.trim()
+        if (q && !questionMap.has(q)) {
+          questionMap.set(q, { question: q, created_at: r.created_at })
+        }
+      }
+    } catch {}
+  }
+  const askedQuestions = Array.from(questionMap.values()).slice(0, 20)
+
+  // 2. Gather quiz attempts across active recall checks and chapter quizzes
+  const quizMap = new Map<string, { title: string; score: number }>()
+
+  try {
+    const quizRows = await queryAll<{
+      title: string | null
+      score: number
+      completed_at: string
+    }>(
+      `SELECT COALESCE(q.title, 'Active Recall Assessment') AS title, qa.score, qa.completed_at
+       FROM quiz_attempts qa
+       LEFT JOIN quizzes q ON q.id = qa.quiz_id
+       WHERE qa.document_id = ?1 OR q.document_id = ?1
+       ORDER BY qa.completed_at DESC LIMIT 15`,
+      [documentId],
+    )
+    for (const r of quizRows) {
+      const t = r.title || 'Knowledge Assessment'
+      if (!quizMap.has(t)) {
+        quizMap.set(t, { title: t, score: r.score })
+      }
+    }
+  } catch (err) {
+    console.warn('Notice querying quiz attempts:', err)
+  }
+
+  // Fallback: if no document-specific quizzes found, check recent quiz attempts across all documents
+  if (quizMap.size === 0) {
+    try {
+      const allQuizRows = await queryAll<{
+        title: string | null
+        score: number
+      }>(
+        `SELECT COALESCE(q.title, 'Active Recall Assessment') AS title, qa.score
+         FROM quiz_attempts qa
+         LEFT JOIN quizzes q ON q.id = qa.quiz_id
+         ORDER BY qa.completed_at DESC LIMIT 10`,
+      )
+      for (const r of allQuizRows) {
+        const t = r.title || 'Knowledge Assessment'
+        if (!quizMap.has(t)) {
+          quizMap.set(t, { title: t, score: r.score })
+        }
+      }
+    } catch {}
+  }
+  const quizzesSummary = Array.from(quizMap.values()).slice(0, 10)
+
+  // 3. Gather weak concepts from learner state + missed quiz questions
+  const weakConceptMap = new Map<string, { name: string; confidence: number; times_missed: number }>()
+
+  try {
+    const conceptRows = await queryAll<{
+      name: string
+      confidence: number
+      times_missed: number
+    }>(
+      `SELECT c.name, l.confidence, l.times_missed
+       FROM learner_concept_state l
+       JOIN concepts c ON c.id = l.concept_id
+       WHERE c.document_id = ?1
+       ORDER BY l.confidence ASC LIMIT 10`,
+      [documentId],
+    )
+    for (const r of conceptRows) {
+      weakConceptMap.set(r.name, {
+        name: r.name,
+        confidence: r.confidence,
+        times_missed: r.times_missed,
+      })
+    }
+  } catch {}
+
+  // Mine missed questions from learning evidence (where user got answers wrong)
+  try {
+    const missedRows = await queryAll<{
+      question: string | null
+      explanation: string | null
+    }>(
+      `SELECT qq.question, qq.explanation
+       FROM learning_evidence le
+       LEFT JOIN quiz_questions qq ON qq.id = le.question_id
+       WHERE (le.document_id = ?1 OR le.document_id IS NULL) AND le.value = 0
+       ORDER BY le.created_at DESC LIMIT 10`,
+      [documentId],
+    )
+    for (const r of missedRows) {
+      const name = r.question?.trim() || r.explanation?.trim()
+      if (name && !weakConceptMap.has(name)) {
+        weakConceptMap.set(name, {
+          name: name.length > 80 ? name.slice(0, 77) + '…' : name,
+          confidence: 0.25,
+          times_missed: 1,
+        })
+      }
+    }
+  } catch {}
+
+  // Mine low-scoring quizzes if concept state is sparse
+  if (weakConceptMap.size === 0) {
+    try {
+      const lowScoreQuizzes = await queryAll<{
+        title: string | null
+        score: number
+      }>(
+        `SELECT COALESCE(q.title, 'Active Recall') AS title, qa.score
+         FROM quiz_attempts qa
+         LEFT JOIN quizzes q ON q.id = qa.quiz_id
+         WHERE (qa.document_id = ?1 OR q.document_id = ?1) AND qa.score < 0.75
+         ORDER BY qa.score ASC LIMIT 5`,
+        [documentId],
+      )
+      for (const q of lowScoreQuizzes) {
+        const name = `${q.title} (Recall score: ${Math.round(q.score * 100)}%)`
+        if (!weakConceptMap.has(name)) {
+          weakConceptMap.set(name, {
+            name,
+            confidence: q.score,
+            times_missed: 1,
+          })
+        }
+      }
+    } catch {}
+  }
+  const weakConcepts = Array.from(weakConceptMap.values()).slice(0, 10)
+
+  // 4. Gather key excerpts, table of contents, and book pages
+  const keyExcerpts: string[] = []
+  const tableOfContents: string[] = []
+
+  try {
+    const sectionRows = await queryAll<{ title: string; level: number }>(
+      'SELECT title, level FROM document_sections WHERE document_id = ?1 ORDER BY order_index ASC LIMIT 30',
+      [documentId],
+    )
+    if (sectionRows.length > 0) {
+      for (const s of sectionRows) {
+        if (s.title?.trim()) tableOfContents.push(s.title.trim())
+      }
+      keyExcerpts.push('Book Table of Contents / Chapter Structure:\n' + tableOfContents.map((t) => `  * ${t}`).join('\n'))
+    }
+  } catch {}
+
+  try {
+    const chunkRows = await queryAll<{ text: string }>(
+      'SELECT text FROM document_chunks WHERE document_id = ?1 ORDER BY chunk_index ASC LIMIT 14',
+      [documentId],
+    )
+    for (const r of chunkRows) {
+      if (r.text?.trim()) keyExcerpts.push(r.text.trim())
+    }
+  } catch {}
+
+  // If text is still sparse, fetch directly from document_pages
+  if (keyExcerpts.length < 5) {
+    try {
+      const pageRows = await queryAll<{ page_number: number; text: string }>(
+        'SELECT page_number, text FROM document_pages WHERE document_id = ?1 AND LENGTH(text) > 40 ORDER BY page_number ASC LIMIT 8',
+        [documentId],
+      )
+      for (const p of pageRows) {
+        if (p.text?.trim()) {
+          keyExcerpts.push(`Page ${p.page_number}: ${p.text.trim().slice(0, 600)}`)
+        }
+      }
+    } catch {}
+  }
 
   return {
     document: {
@@ -246,6 +419,7 @@ export async function gatherEngineerContext(documentId: string): Promise<Gathere
     weakConcepts,
     quizzesSummary,
     keyExcerpts,
+    tableOfContents: tableOfContents.length > 0 ? tableOfContents : undefined,
   }
 }
 

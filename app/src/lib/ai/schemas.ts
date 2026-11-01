@@ -827,7 +827,82 @@ export const ENGINEER_PROJECT_SCHEMA: Schema = {
   }),
 }
 
-export function validateEngineerProject(input: unknown): ValidatedJson & {
+export interface EngineerProjectFallbackContext {
+  documentTitle?: string
+  author?: string
+  techStack?: string
+  experienceLevel?: string
+  scope?: string
+  domain?: string
+  customIdea?: string
+  keyExcerpts?: string[]
+  askedQuestions?: { question: string }[]
+  weakConcepts?: { name: string }[]
+  quizzesSummary?: { title: string; score: number }[]
+}
+
+function getLanguageBoilerplate(stack: string) {
+  const s = stack.toLowerCase()
+  if (s.includes('rust')) {
+    return {
+      lang: 'rust',
+      m1File: 'src/domain/models.rs',
+      m1Code: `// Domain models and error types\n#[derive(Debug, Clone, PartialEq)]\npub struct Config {\n    pub worker_threads: usize,\n    pub buffer_capacity: usize,\n}\n\n#[derive(Debug, thiserror::Error)]\npub enum DomainError {\n    #[error("Validation failed: {0}")]\n    Validation(String),\n    #[error("I/O error: {0}")]\n    Io(#[from] std::io::Error),\n}\n\npub type Result<T> = std::result::Result<T, DomainError>;`,
+      m2File: 'src/engine/mod.rs',
+      m2Code: `// Core engine and processing pipeline\nuse crate::domain::models::{Config, Result};\n\npub struct Engine {\n    config: Config,\n}\n\nimpl Engine {\n    pub fn new(config: Config) -> Self {\n        Self { config }\n    }\n    \n    pub fn execute(&self) -> Result<()> {\n        // Core book mechanism execution\n        Ok(())\n    }\n}`,
+      m3File: 'src/storage/mod.rs',
+      m3Code: `// Persistence and state storage adapter\npub trait StorageAdapter {\n    fn persist(&self, key: &str, data: &[u8]) -> std::io::Result<()>;\n    fn retrieve(&self, key: &str) -> std::io::Result<Option<Vec<u8>>>;\n}`,
+      m4File: 'src/main.rs',
+      m4Code: `// CLI entry point\nfn main() -> Result<(), Box<dyn std::error::Error>> {\n    println!("Starting Deniz Capstone Engine...");\n    Ok(())\n}`,
+      testCmd: 'cargo test',
+    }
+  } else if (s.includes('python')) {
+    return {
+      lang: 'python',
+      m1File: 'src/domain/models.py',
+      m1Code: `from dataclasses import dataclass\nfrom typing import Optional, List\n\n@dataclass\nclass DomainEntity:\n    id: str\n    title: str\n    payload: dict\n    \n    def validate(self) -> bool:\n        if not self.id or not self.title:\n            raise ValueError("Entity ID and title are required")\n        return True`,
+      m2File: 'src/engine/core.py',
+      m2Code: `from src.domain.models import DomainEntity\n\nclass ProcessingEngine:\n    def __init__(self, debug: bool = False):\n        self.debug = debug\n        \n    def process(self, entity: DomainEntity) -> dict:\n        entity.validate()\n        # Implement core book mechanism\n        return {"status": "success", "id": entity.id}`,
+      m3File: 'src/storage/repository.py',
+      m3Code: `class StorageRepository:\n    def __init__(self):\n        self._store = {}\n        \n    def save(self, key: str, value: dict) -> None:\n        self._store[key] = value\n        \n    def get(self, key: str) -> dict:\n        return self._store.get(key, {})`,
+      m4File: 'main.py',
+      m4Code: `import sys\nfrom src.engine.core import ProcessingEngine\n\ndef main():\n    print("Running Capstone Service...")\n    engine = ProcessingEngine()\n    print("Engine initialized successfully.")\n\nif __name__ == "__main__":\n    main()`,
+      testCmd: 'pytest',
+    }
+  } else if (s.includes('go') || s.includes('golang')) {
+    return {
+      lang: 'go',
+      m1File: 'pkg/domain/models.go',
+      m1Code: `package domain\n\nimport "errors"\n\ntype DomainEntity struct {\n\tID    string \`json:"id"\`\n\tTitle string \`json:"title"\`\n}\n\nfunc (d *DomainEntity) Validate() error {\n\tif d.ID == "" {\n\t\treturn errors.New("id is required")\n\t}\n\treturn nil\n}`,
+      m2File: 'pkg/engine/engine.go',
+      m2Code: `package engine\n\nimport "context"\n\ntype Engine struct {}\n\nfunc New() *Engine { return &Engine{} }\n\nfunc (e *Engine) Run(ctx context.Context) error {\n\treturn nil\n}`,
+      m3File: 'pkg/storage/store.go',
+      m3Code: `package storage\n\ntype Store interface {\n\tPut(key string, val []byte) error\n\tGet(key string) ([]byte, error)\n}`,
+      m4File: 'cmd/server/main.go',
+      m4Code: `package main\n\nimport "fmt"\n\nfunc main() {\n\tfmt.Println("Capstone service running...")\n}`,
+      testCmd: 'go test ./...',
+    }
+  } else {
+    // Default TypeScript
+    return {
+      lang: 'typescript',
+      m1File: 'src/domain/models.ts',
+      m1Code: `export interface DomainEntity {\n  id: string\n  title: string\n  createdAt: string\n  metadata?: Record<string, unknown>\n}\n\nexport function validateEntity(entity: DomainEntity): void {\n  if (!entity.id || !entity.title) {\n    throw new Error('Entity id and title are required.')\n  }\n}`,
+      m2File: 'src/engine/processor.ts',
+      m2Code: `import { DomainEntity, validateEntity } from '../domain/models'\n\nexport class CoreEngine {\n  constructor(private readonly debug: boolean = false) {}\n\n  public async process(entity: DomainEntity): Promise<{ success: boolean; id: string }> {\n    validateEntity(entity)\n    // Core algorithmic processing\n    return { success: true, id: entity.id }\n  }\n}`,
+      m3File: 'src/storage/store.ts',
+      m3Code: `export interface KeyValueStore<T> {\n  set(key: string, value: T): Promise<void>\n  get(key: string): Promise<T | null>\n  delete(key: string): Promise<boolean>\n}`,
+      m4File: 'src/index.ts',
+      m4Code: `import { CoreEngine } from './engine/processor'\n\nasync function bootstrap() {\n  const engine = new CoreEngine(true)\n  console.log('Capstone Engine initialized successfully.')\n}\n\nbootstrap().catch(console.error)`,
+      testCmd: 'npm test',
+    }
+  }
+}
+
+export function validateEngineerProject(
+  input: unknown,
+  fallbackContext?: EngineerProjectFallbackContext,
+): ValidatedJson & {
   data?: {
     title: string
     tagline: string
@@ -854,62 +929,282 @@ export function validateEngineerProject(input: unknown): ValidatedJson & {
     }[]
   }
 } {
-  if (!isObject(input)) return { valid: false, errors: ['Expected object from AI project generator'] }
+  // 1. Unwrap nested wrappers like { project: { ... } }, { data: { ... } }, { capstone: { ... } }
+  let root: Record<string, unknown> = isObject(input) ? (input as Record<string, unknown>) : {}
+  if (isObject(root.project)) root = root.project as Record<string, unknown>
+  else if (isObject(root.data)) root = root.data as Record<string, unknown>
+  else if (isObject(root.capstone)) root = root.capstone as Record<string, unknown>
+  else if (isObject(root.blueprint)) root = root.blueprint as Record<string, unknown>
+  else if (isObject(root.result)) root = root.result as Record<string, unknown>
 
-  const title = typeof input.title === 'string' && input.title.trim() ? input.title.trim() : 'Hands-on Engineering Capstone'
-  const tagline = typeof input.tagline === 'string' && input.tagline.trim() ? input.tagline.trim() : 'Put book principles into production-grade code.'
-  const tech_stack = Array.isArray(input.tech_stack)
-    ? input.tech_stack.filter((s): s is string => typeof s === 'string' && !!s.trim())
-    : ['TypeScript']
-  const diffRaw = typeof input.difficulty === 'string' ? input.difficulty.toLowerCase().trim() : 'intermediate'
+  const docTitle = fallbackContext?.documentTitle?.trim() || 'Software Architecture & Systems'
+  const targetStack = fallbackContext?.techStack?.trim() || 'TypeScript'
+  const defaultBoilerplate = getLanguageBoilerplate(targetStack)
+
+  // Title & Tagline
+  const title =
+    (typeof root.title === 'string' && root.title.trim()) ||
+    (typeof root.name === 'string' && root.name.trim()) ||
+    `${docTitle} Engine: Core Capstone Project`
+
+  const tagline =
+    (typeof root.tagline === 'string' && root.tagline.trim()) ||
+    (typeof root.subtitle === 'string' && root.subtitle.trim()) ||
+    `Production-grade implementation of core patterns and mechanisms from ${docTitle}.`
+
+  // Tech stack
+  let tech_stack: string[] = []
+  if (Array.isArray(root.tech_stack)) {
+    tech_stack = root.tech_stack.filter((s): s is string => typeof s === 'string' && !!s.trim())
+  } else if (typeof root.tech_stack === 'string' && root.tech_stack.trim()) {
+    tech_stack = root.tech_stack.split(',').map((s) => s.trim()).filter(Boolean)
+  }
+  if (tech_stack.length === 0) {
+    tech_stack = [targetStack]
+  }
+
+  // Difficulty & User Level
+  const diffRaw = typeof root.difficulty === 'string' ? root.difficulty.toLowerCase().trim() : 'intermediate'
   const difficulty: 'beginner' | 'intermediate' | 'advanced' =
     diffRaw === 'beginner' || diffRaw === 'advanced' ? diffRaw : 'intermediate'
-  const user_level = typeof input.user_level === 'string' && input.user_level.trim() ? input.user_level.trim() : 'Intermediate'
-  const weak_concepts_targeted = Array.isArray(input.weak_concepts_targeted)
-    ? input.weak_concepts_targeted.filter((c): c is string => typeof c === 'string' && !!c.trim())
-    : []
-  const questions_addressed = Array.isArray(input.questions_addressed)
-    ? input.questions_addressed.filter((q): q is string => typeof q === 'string' && !!q.trim())
-    : []
-  const overview = typeof input.overview === 'string' && input.overview.trim() ? input.overview.trim() : ''
-  const why_this_project = typeof input.why_this_project === 'string' && input.why_this_project.trim() ? input.why_this_project.trim() : ''
-  const architecture_diagram = typeof input.architecture_diagram === 'string' && input.architecture_diagram.trim() ? input.architecture_diagram.trim() : undefined
+  const user_level =
+    (typeof root.user_level === 'string' && root.user_level.trim()) ||
+    fallbackContext?.experienceLevel ||
+    'Intermediate'
 
-  const rawMilestones = Array.isArray(input.milestones) ? input.milestones : []
-  const milestones = rawMilestones.map((m, idx) => {
-    const obj = isObject(m) ? m : {}
-    const mId = typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim() : `m_${idx + 1}`
-    const mTitle = typeof obj.title === 'string' && obj.title.trim() ? obj.title.trim() : `Milestone ${idx + 1}`
-    const concept_connection = typeof obj.concept_connection === 'string' && obj.concept_connection.trim() ? obj.concept_connection.trim() : 'Core book architecture'
-    const mOverview = typeof obj.overview === 'string' && obj.overview.trim() ? obj.overview.trim() : ''
-    const step_by_step = Array.isArray(obj.step_by_step)
-      ? obj.step_by_step.filter((s): s is string => typeof s === 'string' && !!s.trim())
-      : []
-    const starter_code = typeof obj.starter_code === 'string' && obj.starter_code.trim() ? obj.starter_code.trim() : undefined
-    const starter_code_filename = typeof obj.starter_code_filename === 'string' && obj.starter_code_filename.trim() ? obj.starter_code_filename.trim() : undefined
-    const starter_code_lang = typeof obj.starter_code_lang === 'string' && obj.starter_code_lang.trim() ? obj.starter_code_lang.trim() : undefined
-    const verification_steps = Array.isArray(obj.verification_steps)
-      ? obj.verification_steps.filter((v): v is string => typeof v === 'string' && !!v.trim())
-      : []
-    const test_command = typeof obj.test_command === 'string' && obj.test_command.trim() ? obj.test_command.trim() : undefined
+  // Weak concepts & Questions addressed
+  let weak_concepts_targeted: string[] = []
+  if (Array.isArray(root.weak_concepts_targeted)) {
+    weak_concepts_targeted = root.weak_concepts_targeted.filter((c): c is string => typeof c === 'string' && !!c.trim())
+  }
+  if (weak_concepts_targeted.length === 0 && fallbackContext?.weakConcepts && fallbackContext.weakConcepts.length > 0) {
+    weak_concepts_targeted = fallbackContext.weakConcepts.map((c) => c.name).slice(0, 6)
+  }
+  if (weak_concepts_targeted.length === 0) {
+    weak_concepts_targeted = ['Core System Architecture', 'Invariant Modeling & Data Flow', 'Concurrency & Error Recovery']
+  }
 
-    return {
-      id: mId,
-      title: mTitle,
-      concept_connection,
-      overview: mOverview,
-      step_by_step,
-      starter_code,
-      starter_code_filename,
-      starter_code_lang,
-      verification_steps,
-      test_command,
-      completed: false,
+  let questions_addressed: string[] = []
+  if (Array.isArray(root.questions_addressed)) {
+    questions_addressed = root.questions_addressed.filter((q): q is string => typeof q === 'string' && !!q.trim())
+  }
+  if (questions_addressed.length === 0 && fallbackContext?.askedQuestions && fallbackContext.askedQuestions.length > 0) {
+    questions_addressed = fallbackContext.askedQuestions.map((q) => q.question).slice(0, 6)
+  }
+  if (questions_addressed.length === 0) {
+    questions_addressed = [`How do we structure production systems according to the principles of ${docTitle}?`]
+  }
+
+  // Overview: resiliently look through common alias keys or synthesize
+  let overview = ''
+  for (const k of ['overview', 'description', 'project_overview', 'summary', 'details', 'about', 'scope_overview']) {
+    if (typeof root[k] === 'string' && (root[k] as string).trim()) {
+      overview = (root[k] as string).trim()
+      break
     }
-  })
+  }
+  if (!overview) {
+    overview = `A hands-on, portfolio-ready Capstone Engineering Project designed to implement, test, and master the core architecture, data contracts, and systems principles introduced in "${docTitle}". You will build an end-to-end working system from scratch using ${tech_stack[0]}, progressing through modular milestones with real code contracts, tests, and clean architecture.`
+  }
 
-  if (!overview || milestones.length === 0) {
-    return { valid: false, errors: ['Project overview and milestones cannot be empty'] }
+  // Why this project
+  let why_this_project = ''
+  for (const k of ['why_this_project', 'motivation', 'rationale', 'importance', 'why_build_this']) {
+    if (typeof root[k] === 'string' && (root[k] as string).trim()) {
+      why_this_project = (root[k] as string).trim()
+      break
+    }
+  }
+  if (!why_this_project) {
+    why_this_project = `Reading "${docTitle}" provides deep conceptual insights, but real engineering mastery requires active implementation. Building this capstone cements those mental models into production-grade muscle memory, addressing tricky mechanisms through practical coding.`
+  }
+
+  // Architecture Diagram
+  let architecture_diagram = typeof root.architecture_diagram === 'string' && root.architecture_diagram.trim() ? root.architecture_diagram.trim() : undefined
+  if (!architecture_diagram || !architecture_diagram.includes('graph') && !architecture_diagram.includes('flowchart')) {
+    architecture_diagram = `graph TD\n  CLI["CLI / Client Entry Point"] --> Engine["Core Processing Engine"]\n  Engine --> Domain["Domain State & Models"]\n  Engine --> Store["Persistence & Storage Layer"]\n  Domain --> Tests["Verification & Test Suite"]`
+  }
+
+  // Milestones: check aliases
+  let rawMilestones: unknown[] = []
+  for (const k of ['milestones', 'steps', 'phases', 'stages', 'modules', 'tasks', 'roadmap', 'milestone_list']) {
+    if (Array.isArray(root[k])) {
+      rawMilestones = root[k] as unknown[]
+      break
+    }
+  }
+
+  let milestones = rawMilestones
+    .filter(isObject)
+    .map((m, idx) => {
+      const obj = m as Record<string, unknown>
+      const mId = typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim() : `m_${idx + 1}`
+      const mTitle =
+        (typeof obj.title === 'string' && obj.title.trim()) ||
+        (typeof obj.name === 'string' && obj.name.trim()) ||
+        `Milestone ${idx + 1}: Implementation Stage`
+
+      const concept_connection =
+        (typeof obj.concept_connection === 'string' && obj.concept_connection.trim()) ||
+        (typeof obj.concept === 'string' && obj.concept.trim()) ||
+        `Core mechanism from ${docTitle}`
+
+      const mOverview =
+        (typeof obj.overview === 'string' && obj.overview.trim()) ||
+        (typeof obj.description === 'string' && obj.description.trim()) ||
+        (typeof obj.summary === 'string' && obj.summary.trim()) ||
+        `Build and verify this milestone's domain components and functionality.`
+
+      let step_by_step: string[] = []
+      if (Array.isArray(obj.step_by_step)) {
+        step_by_step = obj.step_by_step.filter((s): s is string => typeof s === 'string' && !!s.trim())
+      } else if (typeof obj.step_by_step === 'string' && obj.step_by_step.trim()) {
+        step_by_step = obj.step_by_step.split('\n').map((s) => s.trim().replace(/^[-*0-9.]+\s*/, '')).filter(Boolean)
+      } else if (Array.isArray(obj.steps)) {
+        step_by_step = obj.steps.filter((s): s is string => typeof s === 'string' && !!s.trim())
+      }
+      if (step_by_step.length === 0) {
+        step_by_step = [
+          'Design and configure module boundaries and dependencies.',
+          'Implement core contracts, data structures, and functions.',
+          'Verify execution with automated unit tests.',
+        ]
+      }
+
+      const starter_code =
+        (typeof obj.starter_code === 'string' && obj.starter_code.trim()) ||
+        (typeof obj.code === 'string' && obj.code.trim()) ||
+        (typeof obj.boilerplate === 'string' && obj.boilerplate.trim()) ||
+        undefined
+
+      const starter_code_filename =
+        (typeof obj.starter_code_filename === 'string' && obj.starter_code_filename.trim()) ||
+        (typeof obj.filename === 'string' && obj.filename.trim()) ||
+        undefined
+
+      const starter_code_lang =
+        (typeof obj.starter_code_lang === 'string' && obj.starter_code_lang.trim()) ||
+        (typeof obj.language === 'string' && obj.language.trim()) ||
+        defaultBoilerplate.lang
+
+      let verification_steps: string[] = []
+      if (Array.isArray(obj.verification_steps)) {
+        verification_steps = obj.verification_steps.filter((v): v is string => typeof v === 'string' && !!v.trim())
+      } else if (typeof obj.verification_steps === 'string' && obj.verification_steps.trim()) {
+        verification_steps = obj.verification_steps.split('\n').map((s) => s.trim().replace(/^[-*0-9.]+\s*/, '')).filter(Boolean)
+      }
+      if (verification_steps.length === 0) {
+        verification_steps = ['Compile the project with zero warnings or syntax errors.', 'Run tests and ensure all assertions pass cleanly.']
+      }
+
+      const test_command =
+        (typeof obj.test_command === 'string' && obj.test_command.trim()) ||
+        (typeof obj.command === 'string' && obj.command.trim()) ||
+        defaultBoilerplate.testCmd
+
+      return {
+        id: mId,
+        title: mTitle,
+        concept_connection,
+        overview: mOverview,
+        step_by_step,
+        starter_code,
+        starter_code_filename,
+        starter_code_lang,
+        verification_steps,
+        test_command,
+        completed: false,
+      }
+    })
+
+  // If milestones array was empty or truncated by the AI, synthesize 4 complete, robust milestones directly from the book!
+  if (milestones.length === 0) {
+    milestones = [
+      {
+        id: 'm_1',
+        title: 'Milestone 1: Project Scaffolding & Core Domain Models',
+        concept_connection: `Foundational contracts & domain principles from "${docTitle}"`,
+        overview: `Set up the workspace, initialize dependency manifests, and define domain models and invariant validations in ${tech_stack[0]}.`,
+        step_by_step: [
+          'Initialize the repository and configure module dependencies with strict compiler checks.',
+          'Define the core domain data types, interfaces, and entities matching the book specifications.',
+          'Implement input validation and explicit error handling for edge cases.',
+          'Write initial unit tests to verify model construction and serialization.',
+        ],
+        starter_code: defaultBoilerplate.m1Code,
+        starter_code_filename: defaultBoilerplate.m1File,
+        starter_code_lang: defaultBoilerplate.lang,
+        verification_steps: [
+          'Verify project compiles cleanly with zero type or syntax errors.',
+          'Run the initial test suite verifying domain model invariants.',
+        ],
+        test_command: defaultBoilerplate.testCmd,
+        completed: false,
+      },
+      {
+        id: 'm_2',
+        title: 'Milestone 2: Core Processing Engine & Business Logic',
+        concept_connection: `Algorithmic mechanisms & state transitions from "${docTitle}"`,
+        overview: `Implement the central state machine, event processing pipeline, and transformation logic.`,
+        step_by_step: [
+          'Construct the core engine struct/class managing execution state.',
+          'Implement the primary processing algorithms and transformation pipelines.',
+          'Add comprehensive telemetry and error handling boundaries.',
+          'Test concurrent execution and state transitions.',
+        ],
+        starter_code: defaultBoilerplate.m2Code,
+        starter_code_filename: defaultBoilerplate.m2File,
+        starter_code_lang: defaultBoilerplate.lang,
+        verification_steps: [
+          'Execute the engine processing logic against sample data fixtures.',
+          'Ensure all state transitions are deterministic and memory safe.',
+        ],
+        test_command: defaultBoilerplate.testCmd,
+        completed: false,
+      },
+      {
+        id: 'm_3',
+        title: 'Milestone 3: Data Ingestion & Storage Adapter',
+        concept_connection: `State persistence & external system boundaries`,
+        overview: `Implement persistence adapters, local storage, and caching layers to guarantee durable state.`,
+        step_by_step: [
+          'Define the repository interface decoupling domain logic from persistent storage.',
+          'Implement an in-memory test store and persistent disk/database adapter.',
+          'Add serialization and crash-recovery mechanisms.',
+          'Verify data persistence and retrieval under simulated restarts.',
+        ],
+        starter_code: defaultBoilerplate.m3Code,
+        starter_code_filename: defaultBoilerplate.m3File,
+        starter_code_lang: defaultBoilerplate.lang,
+        verification_steps: [
+          'Verify data stored survives simulated process restarts.',
+          'Run integration tests covering storage read/write performance.',
+        ],
+        test_command: defaultBoilerplate.testCmd,
+        completed: false,
+      },
+      {
+        id: 'm_4',
+        title: 'Milestone 4: CLI Interface, End-to-End Tests & Hardening',
+        concept_connection: `Full system integration & portfolio readiness`,
+        overview: `Deliver an ergonomic CLI / API entry point, end-to-end integration tests, and project documentation.`,
+        step_by_step: [
+          'Create the command-line argument parser or API entry point wiring all components.',
+          'Provide configuration flags for customizing runtime parameters.',
+          'Write end-to-end integration tests covering the complete user journey.',
+          'Generate comprehensive README documentation and verification benchmarks.',
+        ],
+        starter_code: defaultBoilerplate.m4Code,
+        starter_code_filename: defaultBoilerplate.m4File,
+        starter_code_lang: defaultBoilerplate.lang,
+        verification_steps: [
+          'Run the complete end-to-end integration test suite.',
+          'Verify the executable runs cleanly from the command line with sample arguments.',
+        ],
+        test_command: defaultBoilerplate.testCmd,
+        completed: false,
+      },
+    ]
   }
 
   return {

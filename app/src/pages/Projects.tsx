@@ -385,20 +385,64 @@ export function ProjectsPage({ documentId }: { documentId?: string }) {
               </div>
             </div>
 
-            {/* Weak Concepts chips preview */}
-            {telemetry?.weakConcepts && telemetry.weakConcepts.length > 0 && (
-              <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-1.5 text-xs">
-                <span className="font-semibold text-slate-500 dark:text-slate-400">Gaps Targeted in Projects:</span>
-                {telemetry.weakConcepts.slice(0, 5).map((c) => (
-                  <span
-                    key={c.name}
-                    className="rounded-md bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:text-amber-300 border border-amber-500/20"
-                  >
-                    {c.name} ({Math.round(c.confidence * 100)}% mastery)
-                  </span>
-                ))}
+            {/* Telemetry summary: Questions Asked, Quizzes Taken, and Concepts Targeted */}
+            <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                  <MessageSquare size={13} className="text-sky-500" />
+                  <span>Tutor Questions ({telemetry?.askedQuestions?.length ?? 0}):</span>
+                </span>
+                {telemetry?.askedQuestions && telemetry.askedQuestions.length > 0 ? (
+                  telemetry.askedQuestions.slice(0, 3).map((q, i) => (
+                    <span
+                      key={i}
+                      title={q.question}
+                      className="rounded-md bg-sky-500/10 px-2 py-0.5 text-[11px] font-medium text-sky-800 dark:text-sky-300 border border-sky-500/20 max-w-[240px] truncate"
+                    >
+                      "{q.question}"
+                    </span>
+                  ))
+                ) : (
+                  <span className="text-slate-400 italic">No specific tutor queries yet (book architecture used as primary source)</span>
+                )}
               </div>
-            )}
+
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                  <CheckCircle2 size={13} className="text-emerald-500" />
+                  <span>Quizzes ({telemetry?.quizzesSummary?.length ?? 0}):</span>
+                </span>
+                {telemetry?.quizzesSummary && telemetry.quizzesSummary.length > 0 ? (
+                  telemetry.quizzesSummary.slice(0, 3).map((qz, i) => (
+                    <span
+                      key={i}
+                      className="rounded-md bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-800 dark:text-emerald-300 border border-emerald-500/20"
+                    >
+                      {qz.title} ({Math.round(qz.score * 100)}%)
+                    </span>
+                  ))
+                ) : (
+                  <span className="text-slate-400 italic">No quizzes recorded yet (adaptive synthesis active)</span>
+                )}
+              </div>
+
+              {telemetry?.weakConcepts && telemetry.weakConcepts.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                    <Flame size={13} className="text-amber-500" />
+                    <span>Gaps Targeted:</span>
+                  </span>
+                  {telemetry.weakConcepts.slice(0, 5).map((c) => (
+                    <span
+                      key={c.name}
+                      className="rounded-md bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:text-amber-300 border border-amber-500/20"
+                    >
+                      {c.name}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -427,6 +471,53 @@ export function ProjectsPage({ documentId }: { documentId?: string }) {
             </CardHeader>
 
             <CardBody className="space-y-6 pt-5">
+              {/* Telemetry connection banner */}
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50/80 p-3.5 dark:border-slate-800 dark:bg-slate-900/60 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                    <Sparkles size={13} className="text-emerald-600 dark:text-emerald-400" />
+                    Project Inputs & Learning Evidence
+                  </span>
+                  <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                    Book: {activeDoc.title}
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                  <div className="rounded-lg border border-slate-200/60 bg-white p-2.5 dark:border-slate-800 dark:bg-slate-800/80">
+                    <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                      <MessageSquare size={12} className="text-sky-500" />
+                      <span>Tutor Questions Tracked ({telemetry?.askedQuestions?.length ?? 0})</span>
+                    </div>
+                    {telemetry?.askedQuestions && telemetry.askedQuestions.length > 0 ? (
+                      <p className="mt-1 text-[11px] text-slate-700 dark:text-slate-300 line-clamp-2">
+                        "{telemetry.askedQuestions[0].question}"
+                        {telemetry.askedQuestions.length > 1 && ` (+${telemetry.askedQuestions.length - 1} more)`}
+                      </p>
+                    ) : (
+                      <p className="mt-1 text-[11px] text-slate-400 italic">
+                        Ready. Book architecture used as primary source.
+                      </p>
+                    )}
+                  </div>
+                  <div className="rounded-lg border border-slate-200/60 bg-white p-2.5 dark:border-slate-800 dark:bg-slate-800/80">
+                    <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                      <CheckCircle2 size={12} className="text-emerald-500" />
+                      <span>Quizzes & Recall Mastery ({telemetry?.quizzesSummary?.length ?? 0})</span>
+                    </div>
+                    {telemetry?.quizzesSummary && telemetry.quizzesSummary.length > 0 ? (
+                      <p className="mt-1 text-[11px] text-slate-700 dark:text-slate-300 line-clamp-2">
+                        {telemetry.quizzesSummary[0].title} ({Math.round(telemetry.quizzesSummary[0].score * 100)}%)
+                        {telemetry.quizzesSummary.length > 1 && ` (+${telemetry.quizzesSummary.length - 1} more)`}
+                      </p>
+                    ) : (
+                      <p className="mt-1 text-[11px] text-slate-400 italic">
+                        Book chapters and system contracts form the core base.
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </div>
+
               {/* Question 1: Tech Stack */}
               <div className="space-y-2">
                 <label className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">

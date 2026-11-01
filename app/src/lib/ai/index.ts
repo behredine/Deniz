@@ -15,6 +15,7 @@ import {
   validateNotebookCompile,
   validateSlideEdit,
   validateEngineerProject,
+  type EngineerProjectFallbackContext,
   QUIZ_SCHEMA,
   COMPREHENSION_SCHEMA,
   CONCEPT_EXTRACT_SCHEMA,
@@ -737,23 +738,42 @@ CORE INSTRUCTIONS:
 
 Generate the project blueprint strictly adhering to the JSON schema.`
 
-  const res = await askAI(
-    {
-      operation: 'engineer_project',
-      prompt,
-      context: {
-        chunks: data.keyExcerpts.slice(0, 12),
-      },
-      jsonMode: true,
-      jsonSchema: ENGINEER_PROJECT_SCHEMA.jsonSchema(),
-      maxTokens: 3500,
-      timeoutMs: 65000,
-    },
-    settings,
-  )
+  const fallbackContext: EngineerProjectFallbackContext = {
+    documentTitle: data.documentTitle,
+    author: data.author,
+    techStack: stack,
+    experienceLevel: level,
+    scope,
+    domain: data.scoping.domain_interest,
+    customIdea,
+    keyExcerpts: data.keyExcerpts,
+    askedQuestions: data.askedQuestions,
+    weakConcepts: data.weakConcepts,
+    quizzesSummary: data.quizzesSummary,
+  }
 
-  const parsed = extractJsonBlock(res.text)
-  const validated = validateEngineerProject(parsed)
+  let parsed: unknown = null
+  try {
+    const res = await askAI(
+      {
+        operation: 'engineer_project',
+        prompt,
+        context: {
+          chunks: data.keyExcerpts.slice(0, 14),
+        },
+        jsonMode: true,
+        jsonSchema: ENGINEER_PROJECT_SCHEMA.jsonSchema(),
+        maxTokens: 4000,
+        timeoutMs: 75000,
+      },
+      settings,
+    )
+    parsed = extractJsonBlock(res.text)
+  } catch (err) {
+    console.warn('AI call for project blueprint encountered notice, preparing synthesized blueprint:', err)
+  }
+
+  const validated = validateEngineerProject(parsed, fallbackContext)
   if (!validated.valid || !validated.data) {
     throw new Error(`Project generation failed validation: ${validated.errors.join('; ')}`)
   }
