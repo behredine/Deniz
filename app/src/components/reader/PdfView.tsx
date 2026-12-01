@@ -470,6 +470,12 @@ export function PdfView({
     [layout, glideTo],
   )
 
+  const navigateToPageRef = useRef<(p: number) => void>(() => {})
+  navigateToPageRef.current = (p: number) => {
+    scrollToPage(p)
+    onNavigateRef.current?.(p)
+  }
+
   const setFit = useCallback(() => {
     actionAnchorRef.current = captureAnchorRef.current?.() ?? actionAnchorRef.current
     setMode('fit-width')
@@ -598,12 +604,12 @@ export function PdfView({
     if (!el) return
     const onDown = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null
-      if (target?.closest('.pdf-text-layer, button, input, textarea, [role="dialog"]')) return
+      if (target?.closest('.pdf-text-layer, .pdf-link-layer, button, input, textarea, [role="dialog"]')) return
       window.getSelection()?.removeAllRanges()
     }
     const onUp = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null
-      if (target && target.closest('button, aside, [role="dialog"], input, textarea, nav')) return
+      if (target && target.closest('.pdf-link-layer, button, aside, [role="dialog"], input, textarea, nav')) return
       const sel = window.getSelection()
       if (!sel || sel.isCollapsed) return
       // Read only the spans pdf.js actually rendered text into. Using
@@ -784,6 +790,7 @@ export function PdfView({
                 active={ready && range[0] <= i && i < range[1]}
                 pdf={pdf}
                 rotation={rotation}
+                onNavigatePage={(p) => navigateToPageRef.current(p)}
               />
             ))}
           </div>
@@ -816,6 +823,7 @@ function PageSlot({
   active,
   pdf,
   rotation,
+  onNavigatePage,
 }: {
   index: number
   top: number
@@ -825,9 +833,11 @@ function PageSlot({
   active: boolean
   pdf: PDFDocumentProxy | null
   rotation: number
+  onNavigatePage: (page: number) => void
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const textLayerRef = useRef<HTMLDivElement>(null)
+  const linkLayerRef = useRef<HTMLDivElement>(null)
   const wasActiveRef = useRef(false)
   const renderGenerationRef = useRef(0)
   const renderedWidthRef = useRef<number>(width)
@@ -844,11 +854,15 @@ function PageSlot({
         canvasRef.current.style.width = `${Math.ceil(width)}px`
         canvasRef.current.style.height = `${Math.ceil(height)}px`
       }
-      if (textLayerRef.current) {
-        if (renderedWidthRef.current && renderedWidthRef.current > 0 && Math.abs(renderedWidthRef.current - width) > 1) {
-          const s = width / renderedWidthRef.current
+      if (renderedWidthRef.current && renderedWidthRef.current > 0 && Math.abs(renderedWidthRef.current - width) > 1) {
+        const s = width / renderedWidthRef.current
+        if (textLayerRef.current) {
           textLayerRef.current.style.transform = `scale(${s})`
           textLayerRef.current.style.transformOrigin = '0 0'
+        }
+        if (linkLayerRef.current) {
+          linkLayerRef.current.style.transform = `scale(${s})`
+          linkLayerRef.current.style.transformOrigin = '0 0'
         }
       }
       renderPage(
@@ -858,12 +872,15 @@ function PageSlot({
         pdf,
         canvasRef.current,
         textLayerRef.current,
+        linkLayerRef.current,
+        onNavigatePage,
         () => generation === renderGenerationRef.current,
         renderedWidthRef,
       )
     } else if (was) {
       const c = canvasRef.current
       const t = textLayerRef.current
+      const l = linkLayerRef.current
       if (c) {
         c.width = 0
         c.height = 0
@@ -871,6 +888,10 @@ function PageSlot({
       if (t) {
         t.innerHTML = ''
         t.style.transform = ''
+      }
+      if (l) {
+        l.innerHTML = ''
+        l.style.transform = ''
       }
       renderedWidthRef.current = 0
     }
@@ -882,6 +903,7 @@ function PageSlot({
       <div className="relative h-full w-full">
         <canvas ref={canvasRef} className="block bg-white shadow-[0_2px_18px_rgba(15,23,42,0.16)]" />
         <div ref={textLayerRef} className="pdf-text-layer pointer-events-auto absolute left-0 top-0 z-10" />
+        <div ref={linkLayerRef} className="pdf-link-layer pointer-events-none absolute left-0 top-0 z-20" />
       </div>
     </div>
   )
@@ -910,6 +932,46 @@ function pumpRenderQueue() {
   }
 }
 
+async function resolvePdfDestinationPage(pdf: PDFDocumentProxy, dest: unknown): Promise<number | null> {
+  try {
+    let resolved = dest
+    if (typeof resolved === 'string') {
+      resolved = await pdf.getDestination(resolved)
+    }
+    if (!Array.isArray(resolved) || resolved.length === 0) return null
+    const ref = resolved[0]
+    if (typeof ref === 'number') {
+      return ref + 1
+    }
+    if (ref && typeof ref === 'object') {
+      const idx = await pdf.getPageIndex(ref as Parameters<PDFDocumentProxy['getPageIndex']>[0])
+      return idx + 1
+    }
+  } catch {
+    // Unresolvable or malformed destination.
+  }
+  return null
+}
+
+async function openExternalUrl(url: string): Promise<void> {
+  try {
+    const parsed = new URL(url)
+    if (!['http:', 'https:', 'mailto:'].includes(parsed.protocol)) return
+  } catch {
+    return
+  }
+  try {
+    if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+      const shell = await import('@tauri-apps/plugin-shell')
+      await shell.open(url)
+      return
+    }
+  } catch {
+    // Fall back to window.open.
+  }
+  window.open(url, '_blank', 'noopener,noreferrer')
+}
+
 async function renderPage(
   index: number,
   width: number,
@@ -917,6 +979,8 @@ async function renderPage(
   pdf: PDFDocumentProxy,
   canvas: HTMLCanvasElement | null,
   textLayer: HTMLDivElement | null,
+  linkLayer: HTMLDivElement | null,
+  onNavigatePage: (page: number) => void,
   isCurrent: () => boolean,
   renderedWidthRef?: React.MutableRefObject<number>,
 ) {
@@ -958,7 +1022,68 @@ async function renderPage(
       } as unknown as ConstructorParameters<typeof pdfjsLib.TextLayer>[0]).render()
       if (!isCurrent()) return
 
-      // Swap both layers only after the new zoom is complete. This avoids a
+      // Build clickable link annotations (internal TOC / cross-references + external URLs).
+      const linkNodes: HTMLAnchorElement[] = []
+      if (linkLayer) {
+        try {
+          const annotations = await page.getAnnotations()
+          if (!isCurrent()) return
+          for (const annot of annotations) {
+            if (annot.subtype !== 'Link' || !Array.isArray(annot.rect) || annot.rect.length < 4) continue
+            const [vx1, vy1] = viewport.convertToViewportPoint(annot.rect[0], annot.rect[1])
+            const [vx2, vy2] = viewport.convertToViewportPoint(annot.rect[2], annot.rect[3])
+            const rectLeft = Math.min(vx1, vx2)
+            const rectTop = Math.min(vy1, vy2)
+            const rectW = Math.abs(vx2 - vx1)
+            const rectH = Math.abs(vy2 - vy1)
+            if (rectW < 2 || rectH < 2) continue
+
+            const hasDest = annot.dest !== undefined && annot.dest !== null
+            const rawUrl = typeof annot.url === 'string' && annot.url
+              ? annot.url
+              : (typeof annot.unsafeUrl === 'string' ? annot.unsafeUrl : '')
+
+            if (!hasDest && !rawUrl) continue
+
+            const a = document.createElement('a')
+            a.style.position = 'absolute'
+            a.style.left = `${rectLeft}px`
+            a.style.top = `${rectTop}px`
+            a.style.width = `${rectW}px`
+            a.style.height = `${rectH}px`
+            a.className = 'pointer-events-auto block cursor-pointer rounded-[2px] transition-colors hover:bg-sky-500/15 focus-visible:outline-2 focus-visible:outline-sky-500'
+
+            if (hasDest) {
+              a.href = '#'
+              a.setAttribute('aria-label', 'Jump to section in PDF')
+              const dest = annot.dest
+              a.addEventListener('click', (e) => {
+                e.preventDefault()
+                e.stopPropagation()
+                void resolvePdfDestinationPage(pdf, dest).then((targetPage) => {
+                  if (targetPage) onNavigatePage(targetPage)
+                })
+              })
+            } else if (rawUrl) {
+              a.href = rawUrl
+              a.target = '_blank'
+              a.rel = 'noopener noreferrer'
+              a.title = rawUrl
+              a.addEventListener('click', (e) => {
+                e.preventDefault()
+                e.stopPropagation()
+                void openExternalUrl(rawUrl)
+              })
+            }
+
+            linkNodes.push(a)
+          }
+        } catch {
+          // Non-fatal: continue rendering page even if annotation parsing fails.
+        }
+      }
+
+      // Swap all layers only after the new zoom is complete. This avoids a
       // blank/fuzzy frame while the user is still pinching or scrolling.
       canvas.width = renderCanvas.width
       canvas.height = renderCanvas.height
@@ -972,6 +1097,12 @@ async function renderPage(
       textLayer.style.height = `${cssH}px`
       textLayer.style.setProperty('--total-scale-factor', String(viewport.scale))
       textLayer.style.transform = ''
+      if (linkLayer) {
+        linkLayer.replaceChildren(...linkNodes)
+        linkLayer.style.width = `${cssW}px`
+        linkLayer.style.height = `${cssH}px`
+        linkLayer.style.transform = ''
+      }
       if (renderedWidthRef) renderedWidthRef.current = cssW
     } catch {
       // Page dropped out of view or cancelled mid-render.
